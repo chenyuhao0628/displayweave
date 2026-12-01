@@ -108,8 +108,8 @@ struct TransportSelectionPolicySelfTest {
         check(true,
               ReconnectPeerReadinessPolicy.clearsDisconnectGrace(for: .peerMessage),
               "a protocol message proves the Receiver is alive")
-        let lastPeerMessage = Date(timeIntervalSince1970: 100)
-        let watchdogDetection = Date(timeIntervalSince1970: 106)
+        let lastPeerMessage = TimeInterval(100)
+        let watchdogDetection = TimeInterval(106)
         let graceStart = DisconnectGracePolicy.startedAt(
             existing: nil, failureObservedAt: lastPeerMessage)
         check(lastPeerMessage, graceStart,
@@ -121,17 +121,17 @@ struct TransportSelectionPolicySelfTest {
         check(false,
               DisconnectGracePolicy.hasExpired(
                 startedAt: graceStart,
-                now: Date(timeIntervalSince1970: 109.999), graceSeconds: 10),
+                now: TimeInterval(109.999), graceSeconds: 10),
               "disconnect grace must remain active before its deadline")
         check(true,
               DisconnectGracePolicy.hasExpired(
                 startedAt: graceStart,
-                now: Date(timeIntervalSince1970: 110), graceSeconds: 10),
+                now: TimeInterval(110), graceSeconds: 10),
               "disconnect grace must expire exactly ten seconds after peer activity")
         check(lastPeerMessage,
               DisconnectGracePolicy.startedAt(
                 existing: lastPeerMessage,
-                failureObservedAt: Date(timeIntervalSince1970: 108)),
+                failureObservedAt: TimeInterval(108)),
               "reconnect attempts must preserve the original disconnect deadline")
         check(10.0,
               DisconnectGracePolicy.graceSeconds(everConnected: true, reconnectGraceSeconds: 10),
