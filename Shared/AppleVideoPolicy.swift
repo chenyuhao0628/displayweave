@@ -91,14 +91,15 @@ struct AppleVideoConfiguration: Equatable {
                   min(width, height) <= AppleVideoPolicy.maxH264Height else { return nil }
         }
         let fps = object["fps"] as? Int ?? object["framesPerSecond"] as? Int ?? 60
+        // Peer-controlled FPS must be bounded before either pixel-rate product.
+        guard fps >= 1, fps <= min(120, maxFps) else { return nil }
         let fitsHEVC5K = allowHEVC5K
             && codec == .hevc
             && max(width, height) <= AppleVideoPolicy.maxHEVC5KWidth
             && min(width, height) <= AppleVideoPolicy.maxHEVC5KHeight
             && fps <= 60
             && width * height * fps <= AppleVideoPolicy.maxHEVC5KPixelsPerSecond
-        guard fps >= 1, fps <= min(120, maxFps),
-              width * height * fps <= AppleVideoPolicy.maxPixelsPerSecond
+        guard width * height * fps <= AppleVideoPolicy.maxPixelsPerSecond
                 || nativeEnvelope?.contains(width: width, height: height, fps: fps) == true
                 || fitsHEVC5K else { return nil }
         self.codec = codec; self.width = width; self.height = height; self.fps = fps

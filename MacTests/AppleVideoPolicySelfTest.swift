@@ -2,6 +2,12 @@ import Foundation
 
 @main enum AppleVideoPolicySelfTest {
     static func main() throws {
+        for fps in [Int.min, -1, 0, 121, Int.max] {
+            let config: [String: Any] = ["codec": "hevc", "width": 1920, "height": 1080, "fps": fps]
+            precondition(AppleVideoConfiguration(config, maxWidth: 5120, maxHeight: 2880,
+                maxFps: 60, allowHEVC5K: true) == nil,
+                "reject peer FPS before multiplying the pixel budget")
+        }
         nativeHighRefreshAdmission()
         try nativeHighRefreshPlans()
         precondition(AppleVideoPolicy.frameRate(maximum: 120) == 120)

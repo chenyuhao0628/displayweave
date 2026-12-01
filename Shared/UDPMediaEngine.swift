@@ -286,6 +286,10 @@ struct UDPRetransmitCache: Sendable {
 /// seals every packet with AES-128-GCM, populates the retransmit cache, and
 /// enqueues into the debt pacer.
 enum UDPMediaFramePacketizer {
+    static let maxAnnexBBytes = min(UDPMediaFrameEnvelope.maxFrameBytes,
+        Int(UDPMediaHeader.maxFragmentsPerFrame) * UDPMediaHeader.maxPayloadLength
+            - UDPMediaFrameEnvelope.metadataPrefixLength)
+
     static func makeDataFragments(
         annexB: Data,
         captureTimestampMs: Int64,

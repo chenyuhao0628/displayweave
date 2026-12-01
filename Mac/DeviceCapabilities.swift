@@ -71,8 +71,8 @@ struct PhoneInfo: Decodable {
             } else if let partial = try? values.decodeIfPresent(PartialPanelMillimeters.self, forKey: .panel),
                       partial.pixelsWide == nil, partial.pixelsHigh == nil {
                 func clampInt(_ v: Double?) -> Int? {
-                    guard let v, v.isFinite, v >= Double(Int.min), v <= Double(Int.max) else { return nil }
-                    return Int(v.rounded())
+                    guard let v, v.isFinite else { return nil }
+                    return Int(exactly: v.rounded())
                 }
                 let safeScale = scale.isFinite ? min(max(scale, 0.1), 4.0) : 2.0
                 panel = PanelAnnouncement(

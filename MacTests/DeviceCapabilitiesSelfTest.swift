@@ -112,6 +112,18 @@ struct DeviceCapabilitiesSelfTest {
         }
         precondition(oldHello.hasValidGeometry && modernHello.hasValidGeometry)
 
+        // Double(Int.max) rounds up to 2^63: comparison against that value
+        // must not allow a trapping conversion during peer hello decoding.
+        for dimensions in ["9.223372036854776e18", "1e100", "-1e100"] {
+            for prefix in ["", "\"pixelsWide\":1920,\"pixelsHigh\":1080,\"scale\":2,"] {
+                let data = Data("{\"pixelsWide\":1920,\"pixelsHigh\":1080,\"scale\":2,\"panel\":{\(prefix)\"millimetersWide\":\(dimensions),\"millimetersHigh\":300}}".utf8)
+                let info = try JSONDecoder().decode(PhoneInfo.self, from: data)
+                precondition(info.hasValidGeometry && info.panel?.millimetersWide == nil,
+                             "unrepresentable millimeters must be ignored without crashing")
+                precondition(info.panel?.millimetersHigh == 300, "valid physical dimensions survive")
+            }
+        }
+
         let upgradedHello = try JSONDecoder().decode(PhoneInfo.self, from: Data("""
         {"type":"hello","pixelsWide":2732,"pixelsHigh":2048,"scale":2.0,"device":"iPad",
          "panel":{"millimetersWide":280.6,"millimetersHigh":214.9},

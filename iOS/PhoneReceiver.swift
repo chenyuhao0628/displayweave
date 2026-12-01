@@ -1438,9 +1438,9 @@ final class PhoneReceiver: ObservableObject {
             displayLayerNotReadySince = nil
         }
         audioPlayer?.updateVideoPipelineDelay?(udpJitterActive: isUDP, explicitDelayMs: -1)
-        if let captureMs, captureMs.isFinite {
+        if let captureMs, let boundedCaptureMs = Int64(exactly: captureMs.rounded()) {
             audioPlayer?.recordVideoRender?(
-                captureTimestampMs: Int64(captureMs.rounded()),
+                captureTimestampMs: boundedCaptureMs,
                 renderMonoMs: nowUptime * 1_000.0
             )
         }
@@ -1511,7 +1511,8 @@ final class PhoneReceiver: ObservableObject {
         if config.sessionEpoch < lastUdpMediaEpoch {
             return
         }
-        if config.sessionEpoch == lastUdpMediaEpoch, let existing = udpMediaSession {
+        if let existing = udpMediaSession, existing.matchesConfiguration(config) {
+            guard existing.isActive else { return }
             sendControl([
                 "type": "udpMediaReady",
                 "sessionEpoch": config.sessionEpoch,
@@ -1531,14 +1532,15 @@ final class PhoneReceiver: ObservableObject {
         ) else { return }
         lastUdpMediaEpoch = config.sessionEpoch
 
-        session.onFrameReady = { [weak self, weak conn] gen, frame in
+        session.onFrameReady = { [weak self, weak conn, weak session] gen, frame in
             guard let self else { return }
             let receivedAtUptime = ProcessInfo.processInfo.systemUptime
-            self.queue.async { [weak self, weak conn] in
+            session?.dispatchFrame(on: self.queue) { [weak self, weak conn, weak session] in
                 guard let self, let conn,
                       self.running,
                       self.connection === conn,
-                      self.inputSendBudget.generation == gen else { return }
+                      self.inputSendBudget.generation == gen,
+                      let session, session.isActive, self.udpMediaSession === session else { return }
                 self.lastDataReceived = Date()
                 if self.configuredVideo == nil {
                     self.pendingKeyframeAfterStreamConfig = true
@@ -1569,44 +1571,48 @@ final class PhoneReceiver: ObservableObject {
                 )
             }
         }
-        session.onKeyframeNeeded = { [weak self, weak conn] gen, _ in
+        session.onKeyframeNeeded = { [weak self, weak conn, weak session] gen, _ in
             guard let self else { return }
-            self.queue.async { [weak self, weak conn] in
+            self.queue.async { [weak self, weak conn, weak session] in
                 guard let self, let conn,
                       self.running,
                       self.connection === conn,
-                      self.inputSendBudget.generation == gen else { return }
+                      self.inputSendBudget.generation == gen,
+                      let session, session.isActive, self.udpMediaSession === session else { return }
                 self.requestKeyframeIfNeeded()
             }
         }
-        session.onCursor = { [weak self, weak conn] gen, cursor in
+        session.onCursor = { [weak self, weak conn, weak session] gen, cursor in
             guard let self, cursor.isValid else { return }
-            self.queue.async { [weak self, weak conn] in
+            self.queue.async { [weak self, weak conn, weak session] in
                 guard let self, let conn,
                       self.running,
                       self.connection === conn,
-                      self.inputSendBudget.generation == gen else { return }
+                      self.inputSendBudget.generation == gen,
+                      let session, session.isActive, self.udpMediaSession === session else { return }
                 self.lastDataReceived = Date()
                 guard cursor.sequence > self.lastCursorSequence else { return }
                 self.lastCursorSequence = cursor.sequence
                 let x = Double(cursor.normalizedX)
                 let y = Double(cursor.normalizedY)
                 let visible = cursor.visible
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.inputSendBudget.generation == gen else { return }
+                DispatchQueue.main.async { [weak self, weak session] in
+                    guard let self, let session, session.isActive,
+                          self.inputSendBudget.generation == gen else { return }
                     self.onCursor?(x, y, visible)
                 }
             }
         }
-        session.onAudio = { [weak self, weak conn] gen, audio in
+        session.onAudio = { [weak self, weak conn, weak session] gen, audio in
             guard let self, audio.isValid,
                   audio.formatFlags == UDPMediaAudioPayload.formatPCM16LE
                     || audio.formatFlags == UDPMediaAudioPayload.formatOpus else { return }
-            self.queue.async { [weak self, weak conn] in
+            self.queue.async { [weak self, weak conn, weak session] in
                 guard let self, let conn,
                       self.running,
                       self.connection === conn,
-                      self.inputSendBudget.generation == gen else { return }
+                      self.inputSendBudget.generation == gen,
+                      let session, session.isActive, self.udpMediaSession === session else { return }
                 self.handleIncomingAudio(audio, isUDP: true)
             }
         }

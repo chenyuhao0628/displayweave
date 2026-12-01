@@ -75,9 +75,8 @@ struct PanelAnnouncement: Codable, Equatable {
         }
         if let fractional = try? values.decode(Double.self, forKey: key),
            fractional.isFinite,
-           fractional >= Double(Int.min),
-           fractional <= Double(Int.max) {
-            return Int(fractional.rounded())
+           let rounded = Int(exactly: fractional.rounded()) {
+            return rounded
         }
         return nil
     }

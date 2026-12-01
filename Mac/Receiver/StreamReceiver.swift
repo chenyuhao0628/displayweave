@@ -43,7 +43,8 @@ final class StreamReceiver: ObservableObject, @unchecked Sendable {
     private static let maxHEVC5KPixelsPerSecond = 5120 * 2880 * 60
 
     private let queue = DispatchQueue(label: "displayweave.receiver", qos: .userInteractive)
-    private let cursorDelivery = LatestValueRelay<(x: Double, y: Double, visible: Bool)>()
+    private typealias CursorUpdate = (x: Double, y: Double, visible: Bool, isCurrent: () -> Bool)
+    private let cursorDelivery = LatestValueRelay<CursorUpdate>()
     private let diagnostic: ((String) -> Void)?
     private var diagnosticsStart = ProcessInfo.processInfo.systemUptime
     private var enqueuedFrames = 0
@@ -747,7 +748,7 @@ final class StreamReceiver: ObservableObject, @unchecked Sendable {
                     lastCursorSequence = seq
                 }
                 let visible = (obj["v"] as? Int ?? 0) == 1
-                if let token = cursorDelivery.offer((x, y, visible)) { deliverCursor(token) }
+                if let token = cursorDelivery.offer((x, y, visible, { true })) { deliverCursor(token) }
             case "cursorImg", "cursorImage":
                 handleCursorImage(obj)
             case "udpMediaConfig":
@@ -777,7 +778,8 @@ final class StreamReceiver: ObservableObject, @unchecked Sendable {
     private func configureUDPMedia(_ obj: [String: Any], on conn: NWConnection) {
         guard let config = UDPMediaConfigMessage(jsonObject: obj) else { return }
         if config.sessionEpoch < lastUdpMediaEpoch { return }
-        if config.sessionEpoch == lastUdpMediaEpoch, let activeSession = udpMediaSession {
+        if let activeSession = udpMediaSession, activeSession.matchesConfiguration(config) {
+            guard activeSession.isActive else { return }
             send([
                 "type": "udpMediaReady",
                 "sessionEpoch": config.sessionEpoch,
@@ -797,15 +799,16 @@ final class StreamReceiver: ObservableObject, @unchecked Sendable {
         udpMediaSession = nil
         lastUdpMediaEpoch = config.sessionEpoch
         audioPlayer.updateVideoPipelineDelay(udpJitterActive: true, explicitDelayMs: nil)
-        session.onFrameReady = { [weak self, weak conn] gen, frame in
+        session.onFrameReady = { [weak self, weak conn, weak session] gen, frame in
             guard let self else { return }
             let receivedAtUptime = self.monotonicTime()
-            self.queue.async { [weak self, weak conn] in
+            session?.dispatchFrame(on: self.queue) { [weak self, weak conn, weak session] in
                 guard let self,
                       self.running,
                       let conn,
                       self.connection === conn,
-                      self.cursorDelivery.generation == gen else { return }
+                      self.cursorDelivery.generation == gen,
+                      let session, session.isActive, self.udpMediaSession === session else { return }
                 self.lastReceived = Date()
                 guard self.configuredSize != nil else {
                     self.pendingKeyframeAfterStreamConfig = true
@@ -835,43 +838,47 @@ final class StreamReceiver: ObservableObject, @unchecked Sendable {
                 )
             }
         }
-        session.onKeyframeNeeded = { [weak self, weak conn] gen, _ in
+        session.onKeyframeNeeded = { [weak self, weak conn, weak session] gen, _ in
             guard let self else { return }
-            self.queue.async { [weak self, weak conn] in
-                guard let self,
-                      self.running,
-                      let conn,
-                      self.connection === conn,
-                      self.cursorDelivery.generation == gen else { return }
-                self.requestKeyframe()
-            }
-        }
-        session.onCursor = { [weak self, weak conn] gen, cursor in
-            guard let self else { return }
-            self.queue.async { [weak self, weak conn] in
+            self.queue.async { [weak self, weak conn, weak session] in
                 guard let self,
                       self.running,
                       let conn,
                       self.connection === conn,
                       self.cursorDelivery.generation == gen,
+                      let session, session.isActive, self.udpMediaSession === session else { return }
+                self.requestKeyframe()
+            }
+        }
+        session.onCursor = { [weak self, weak conn, weak session] gen, cursor in
+            guard let self else { return }
+            self.queue.async { [weak self, weak conn, weak session] in
+                guard let self,
+                      self.running,
+                      let conn,
+                      self.connection === conn,
+                      self.cursorDelivery.generation == gen,
+                      let session, session.isActive, self.udpMediaSession === session,
                       cursor.isValid,
                       cursor.sequence > self.lastCursorSequence else { return }
                 self.lastReceived = Date()
                 self.lastCursorSequence = cursor.sequence
-                let point = (Double(cursor.normalizedX), Double(cursor.normalizedY), cursor.visible)
+                let point: CursorUpdate = (Double(cursor.normalizedX), Double(cursor.normalizedY),
+                    cursor.visible, { [weak session] in session?.isActive == true })
                 if let token = self.cursorDelivery.offer(point) {
                     self.deliverCursor(token)
                 }
             }
         }
-        session.onAudio = { [weak self, weak conn] gen, audio in
+        session.onAudio = { [weak self, weak conn, weak session] gen, audio in
             guard let self else { return }
-            self.queue.async { [weak self, weak conn] in
+            self.queue.async { [weak self, weak conn, weak session] in
                 guard let self,
                       self.running,
                       let conn,
                       self.connection === conn,
-                      self.cursorDelivery.generation == gen else { return }
+                      self.cursorDelivery.generation == gen,
+                      let session, session.isActive, self.udpMediaSession === session else { return }
                 self.handleIncomingAudio(audio, isUDP: true)
             }
         }
@@ -888,10 +895,11 @@ final class StreamReceiver: ObservableObject, @unchecked Sendable {
         ], on: conn)
     }
 
-    private func deliverCursor(_ token: LatestValueRelay<(x: Double, y: Double, visible: Bool)>.Token) {
+    private func deliverCursor(_ token: LatestValueRelay<CursorUpdate>.Token) {
         DispatchQueue.main.async { [weak self] in
             guard let self, let cursor = self.cursorDelivery.take(token) else { return }
-            self.onCursor?(cursor.x, cursor.y, cursor.visible)
+            // A rekey can retire UDP while this coalesced update waits for main.
+            if cursor.isCurrent() { self.onCursor?(cursor.x, cursor.y, cursor.visible) }
             if let next = self.cursorDelivery.complete(token) { self.deliverCursor(next) }
         }
     }

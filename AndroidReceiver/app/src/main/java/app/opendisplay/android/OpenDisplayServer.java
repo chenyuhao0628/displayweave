@@ -117,7 +117,7 @@ public final class OpenDisplayServer implements NsdAdvertiser.Listener {
         void onConnected(OpenDisplayServer source, boolean connected);
         void onStreaming(OpenDisplayServer source, boolean streaming);
         void onConnectionState(OpenDisplayServer source, ReceiverConnectionStateSnapshot state);
-        void onCursor(OpenDisplayServer source, double x, double y, boolean visible);
+        void onCursor(OpenDisplayServer source, CursorPositionUpdate position);
         void onCursorImage(OpenDisplayServer source, byte[] png, double anchorX, double anchorY,
                            double normalizedWidth, double normalizedHeight);
         void onStreamConfig(OpenDisplayServer source, VideoStreamConfig config);
@@ -783,7 +783,8 @@ public final class OpenDisplayServer implements NsdAdvertiser.Listener {
                 }
             } else if ("cursor".equals(type)) {
                 MacControlMessage cursor = MacControlMessage.parse(json);
-                listener.onCursor(this, cursor.x, cursor.y, cursor.visible);
+                listener.onCursor(this, new CursorPositionUpdate(cursor.x, cursor.y, cursor.visible,
+                        () -> running && connectionCoordinator.isCurrent(generation)));
             } else if ("cursorImg".equals(type)) {
                 MacControlMessage cursor = MacControlMessage.parse(json);
                 if (cursor.pngBase64 == null || cursor.pngBase64.length() > (CursorImagePolicy.MAX_BYTES + 2) / 3 * 4) return;
@@ -894,11 +895,8 @@ public final class OpenDisplayServer implements NsdAdvertiser.Listener {
                         }
                         peerHost = lastConnectedPeerHost;
                     }
-                    stopUdpMediaSession();
-                    UdpMediaReceiverSession session = null;
-                    boolean adopted = false;
                     try {
-                        session = UdpMediaReceiverSession.start(
+                        UdpMediaReceiverSession session = udpMediaSlot.configure(
                                 generation,
                                 udpCfg,
                                 peerHost,
@@ -908,15 +906,19 @@ public final class OpenDisplayServer implements NsdAdvertiser.Listener {
                                             long gen,
                                             long epoch,
                                             UdpMediaProtocol.FrameEnvelope frame) {
-                                        executeTransportEvent(() ->
-                                                handleUdpFrame(gen, epoch, frame));
+                                        udpMediaSlot.dispatchFrame(transportEvents, gen, udpCfg, () -> {
+                                            if (running) {
+                                                handleUdpFrame(gen, epoch, frame);
+                                            }
+                                        });
                                     }
 
                                     @Override
                                     public void onKeyframeNeeded(
                                             long gen, long epoch, String reason) {
                                         executeTransportEvent(() -> {
-                                            if (connectionCoordinator.isCurrent(gen)
+                                            if (udpMediaSlot.matchesConfiguration(gen, udpCfg)
+                                                    && connectionCoordinator.isCurrent(gen)
                                                     && protocolSession.sessionEpoch() == epoch) {
                                                 requestKeyframe();
                                             }
@@ -928,7 +930,9 @@ public final class OpenDisplayServer implements NsdAdvertiser.Listener {
                                             long gen,
                                             long epoch,
                                             UdpMediaProtocol.CursorPayload cursor) {
-                                        handleUdpCursor(gen, epoch, cursor);
+                                        if (udpMediaSlot.matchesConfiguration(gen, udpCfg)) {
+                                            handleUdpCursor(gen, epoch, udpCfg, cursor);
+                                        }
                                     }
 
                                     @Override
@@ -936,20 +940,17 @@ public final class OpenDisplayServer implements NsdAdvertiser.Listener {
                                             long gen,
                                             long epoch,
                                             UdpMediaProtocol.AudioPayload audio) {
-                                        if (running
+                                        if (running && udpMediaSlot.matchesConfiguration(gen, udpCfg)
                                                 && connectionCoordinator.isCurrent(gen)
                                                 && protocolSession.sessionEpoch() == epoch) {
                                             handleIncomingAudio(gen, audio, true);
                                         }
                                     }
-                                });
-                        adopted = udpMediaSlot.adopt(
-                                session,
-                                null,
+                                },
                                 () -> running
                                         && connectionCoordinator.isCurrent(generation)
                                         && protocolSession.sessionEpoch() == udpCfg.sessionEpoch);
-                        if (adopted) {
+                        if (session != null) {
                             UdpAudioPlayer activeAudio = udpAudioPlayer;
                             if (activeAudio != null) {
                                 activeAudio.updateVideoPipelineMode(true, -1.0);
@@ -959,10 +960,6 @@ public final class OpenDisplayServer implements NsdAdvertiser.Listener {
                         }
                     } catch (java.io.IOException error) {
                         android.util.Log.w("DisplayWeave", "UDP media receiver start failed", error);
-                    } finally {
-                        if (!adopted && session != null) {
-                            session.close();
-                        }
                     }
                 }
             }
@@ -1076,19 +1073,21 @@ public final class OpenDisplayServer implements NsdAdvertiser.Listener {
     private void handleUdpCursor(
             long generation,
             long sessionEpoch,
+            UdpMediaProtocol.ConfigMessage config,
             UdpMediaProtocol.CursorPayload cursor) {
         if (cursor == null || !running) {
             return;
         }
-        boolean accepted = udpMediaSlot.acceptCursorSequence(
-                cursor.sequence,
-                () -> running
-                        && connectionCoordinator.isCurrent(generation)
-                        && protocolSession.sessionEpoch() == sessionEpoch);
+        BooleanSupplier isCurrent = () -> running
+                && connectionCoordinator.isCurrent(generation)
+                && protocolSession.sessionEpoch() == sessionEpoch
+                && udpMediaSlot.matchesConfiguration(generation, config);
+        boolean accepted = udpMediaSlot.acceptCursorSequence(cursor.sequence, isCurrent);
         if (!accepted) {
             return;
         }
-        listener.onCursor(this, cursor.normalizedX, cursor.normalizedY, cursor.visible);
+        listener.onCursor(this, new CursorPositionUpdate(
+                cursor.normalizedX, cursor.normalizedY, cursor.visible, isCurrent));
     }
 
     private void handleUdpFrame(
@@ -1958,9 +1957,61 @@ public final class OpenDisplayServer implements NsdAdvertiser.Listener {
         private UdpAudioPlayer audioPlayer;
         private long frameSequenceOffset;
         private Long lastCursorSequence;
+        private int pendingFrameDeliveries;
+        private static final int MAX_PENDING_FRAME_DELIVERIES = 2;
 
         synchronized void markStarted() {
             running = true;
+        }
+
+        UdpMediaReceiverSession configure(
+                long generation, UdpMediaProtocol.ConfigMessage config, String host,
+                UdpMediaReceiverSession.Listener listener, BooleanSupplier identityCheck)
+                throws java.io.IOException {
+            synchronized (this) {
+                if (!running || !identityCheck.getAsBoolean()) return null;
+                if (session != null && session.matchesConfiguration(generation, config)) {
+                    // A duplicate control must preserve packet counters, replay state,
+                    // and the socket; restarting here would reuse AES-GCM nonces.
+                    return session.isActive() ? session : null;
+                }
+            }
+            UdpMediaReceiverSession candidate = UdpMediaReceiverSession.start(
+                    generation, config, host, listener);
+            return adopt(candidate, null, identityCheck) ? candidate : null;
+        }
+
+        synchronized boolean matchesConfiguration(long generation, UdpMediaProtocol.ConfigMessage config) {
+            return running && session != null && session.isActive()
+                    && session.matchesConfiguration(generation, config);
+        }
+
+        boolean dispatchFrame(java.util.concurrent.Executor executor, long generation,
+                              UdpMediaProtocol.ConfigMessage config, Runnable work) {
+            UdpMediaReceiverSession owner;
+            synchronized (this) {
+                if (!matchesConfiguration(generation, config)) return false;
+                owner = session;
+                if (pendingFrameDeliveries >= MAX_PENDING_FRAME_DELIVERIES) {
+                    owner.close();
+                    return false;
+                }
+                pendingFrameDeliveries++;
+            }
+            try {
+                executor.execute(() -> {
+                    try {
+                        if (matchesConfiguration(generation, config)) work.run();
+                    } finally {
+                        synchronized (this) { pendingFrameDeliveries--; }
+                    }
+                });
+                return true;
+            } catch (java.util.concurrent.RejectedExecutionException rejected) {
+                synchronized (this) { pendingFrameDeliveries--; }
+                owner.close();
+                return false;
+            }
         }
 
         void markStoppedAndClose() {
