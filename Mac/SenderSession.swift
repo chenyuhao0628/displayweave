@@ -37,6 +37,7 @@ final class DeviceSession: ObservableObject, Identifiable {
     let sender: MacSender
     var lifetime: SessionLifetime!
     @Published var failed = false
+    @Published var diagnostic: ConnectionDiagnosticSnapshot
     var androidForwardManager: AndroidAdbForwardManager?
     // Route selected when this pipeline was created; discovery may change later.
     var macLANRoute: MacLANRoute?
@@ -88,5 +89,6 @@ final class DeviceSession: ObservableObject, Identifiable {
         self.target = target
         self.name = name
         self.sender = sender
+        self.diagnostic = sender.diagnostics.snapshot()
     }
 }
