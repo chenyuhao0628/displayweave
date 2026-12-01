@@ -286,7 +286,8 @@ expect(BenchmarkSample.csvHeader.contains("totalPendingWork"),
        "header records combined pending work")
 expect(BenchmarkSample.csvHeader.contains("pendingEncodePeak"),
        "header records benchmark-session encode peak")
-expect(BenchmarkSample.csvHeader.last == "decoderRecoveryEvent", "fixed header ends with recovery event")
+expect(BenchmarkSample.csvHeader.suffix(2) == ["decoderRecoveryEvent", "mediaPath"],
+       "media path appends after the existing recovery column")
 var nonFiniteSample = sample
 nonFiniteSample.macCPU = Double.infinity
 expect(nonFiniteSample.csvFields[BenchmarkSample.csvHeader.firstIndex(of: "macCPU")!] == BenchmarkSample.notAvailable,
@@ -302,6 +303,15 @@ expect(nonFiniteObject["requestedFps"] is NSNull, "required NaN writes JSON null
 let jsonLine = try sample.jsonLine()
 let jsonObject = try JSONSerialization.jsonObject(with: Data(jsonLine.utf8)) as! [String: Any]
 expect(jsonObject["macMemory"] is NSNull, "nil writes JSON null")
+expect(jsonObject["mediaPath"] is NSNull, "unknown media path stays explicitly unavailable, never inferred from transport")
+for path in ["tcp", "udp"] {
+    var actualPath = sample
+    actualPath.mediaPath = path
+    let object = try JSONSerialization.jsonObject(with: Data(actualPath.jsonLine().utf8)) as! [String: Any]
+    expect(object["mediaPath"] as? String == path, "JSON records the measured media path")
+    expect(actualPath.csvFields.last == path && BenchmarkSample.csvHeader.last == "mediaPath",
+           "media path appends a compatible CSV column")
+}
 expect(jsonObject["sendToRenderEstimatedMs"] as? Double == 31.25, "JSONL uses canonical send-to-render field")
 expect(jsonObject["targetBitrateMbps"] as? Double == 20, "target bitrate stays configured")
 expect(jsonObject["actualBitrateMbps"] as? Double == 18.25, "actual bitrate stays measured")

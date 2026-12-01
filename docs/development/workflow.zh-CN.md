@@ -25,6 +25,7 @@ xcodegen generate
 pnpm install --frozen-lockfile
 ./script/build_and_run.sh --verify -macRole sender -autostart NO
 ./tools/run-swift-self-tests.sh
+python3 tools/test-benchmark-report.py
 pnpm build
 pnpm run check:docs
 pnpm run check:release

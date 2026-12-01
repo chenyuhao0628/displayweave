@@ -16,6 +16,15 @@ struct BenchmarkIntegrationPolicySelfTest {
             "benchmark launch arguments parse deterministically")
         expect(!BenchmarkLaunchOptions.parse(["DisplayWeave"]).autoStart,
                "benchmark does not auto-start without explicit flag")
+        expect(!launch.tcpOnly, "normal launches preserve UDP negotiation")
+        expect(BenchmarkLaunchOptions.parse(["DisplayWeave", "-benchmark-tcp-only"]).tcpOnly,
+               "an explicit development launch can select a TCP comparison baseline")
+        expect(BenchmarkDuration(rawValue: 1800) != nil, "30-minute endurance recording must be selectable")
+        expect(BenchmarkDuration(rawValue: 7200) != nil, "two-hour endurance recording must be selectable")
+        expect(BenchmarkDuration(rawValue: 7201) == nil, "endurance options remain bounded")
+        let soak = BenchmarkPhasePolicy(runSeconds: 7200)
+        expect(soak.phase(elapsedSeconds: 7229.999) == .run, "soak includes the full two-hour run after warmup")
+        expect(soak.phase(elapsedSeconds: 7230) == .finished, "soak ends at its fixed deadline")
         let statsData = Data(#"{"type":"stats","receivedFps":117.5,"actualBitrateMbps":42.25,"androidQueueDepth":2}"#.utf8)
         let decoded = try BenchmarkControlPolicy.receiverStats(from: statsData)
         expect(decoded?.receivedFps == 117.5, "stats controls decode as ReceiverStats")

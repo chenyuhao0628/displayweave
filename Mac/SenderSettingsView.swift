@@ -233,7 +233,7 @@ struct SenderSettingsView: View {
     }
 
 #if DEBUG
-    DisclosureGroup("短时测试（实验性）") {
+    DisclosureGroup("性能与耐久测试（实验性）") {
         Picker("场景", selection: $benchmarkScene) {
             ForEach(BenchmarkScene.allCases, id: \.self) { scene in
                 Text(scene.label).tag(scene)
@@ -262,7 +262,7 @@ struct SenderSettingsView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        Text("开发预览：记录实际 CSV/JSONL 样本；需要手动操作测试场景。")
+        Text("开发测试：记录实际 CSV/JSONL 样本；需要手动操作场景。30／120 分钟耐久测试需有人监督，发生掉线或持续过热时请停止并保留记录。")
             .font(.caption)
             .foregroundStyle(.secondary)
     }

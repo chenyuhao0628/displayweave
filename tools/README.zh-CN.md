@@ -8,6 +8,7 @@
 | --- | --- |
 | 生成／构建／启动 Mac | `generate.sh`、`run.sh` → `script/build_and_run.sh` |
 | Swift 策略与生产方法夹具 | `tools/run-swift-self-tests.sh` |
+| 受控基准报告 | `benchmark-report.py`、`test-benchmark-report.py`；[对比与真机验收](../docs/verification/benchmark-comparison.zh-CN.md) |
 | 隔离 TLS／身份／接收端运行检查 | `test-tls-interop.py`、`test-apple-keychain.py`、`test-secure-ios-receiver.py`、`test-secure-android-receiver.py`、`test-android-experience.py` |
 | 打包／身份 | `package-release.sh`、`mac_signing.py`、`apple-distribution.py` |
 | 更新完整性 | `generate-android-update-manifest.sh`、`verify-update-release.sh`、`check-release-links.sh` |
