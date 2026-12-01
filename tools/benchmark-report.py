@@ -15,7 +15,7 @@ CONFIG_FIELDS = ('scene', 'deviceModel', 'transport', 'mediaPath', 'codec', 'wid
                  'requestedFps', 'targetBitrateMbps')
 METRICS = ('captureFps', 'encodedFps', 'sentFps', 'receivedFps', 'decodedFps', 'renderedFps',
            'encodeLatencyMs', 'frameAgeAvgMs', 'frameAgeP50Ms', 'frameAgeP95Ms', 'frameAgeP99Ms',
-           'rttMs', 'estimatedE2ELatencyMs', 'actualBitrateMbps', 'pendingSends', 'pendingEncodes',
+           'rttMs', 'offsetConfidenceMs', 'estimatedE2ELatencyMs', 'actualBitrateMbps', 'pendingSends', 'pendingEncodes',
            'totalPendingWork', 'pendingEncodePeak', 'macQueue', 'androidQueue', 'macDrops', 'androidCongestionDrops',
            'localOldestPendingSendAgeMs', 'localSendCompletionDelayMs', 'macCPU', 'macMemory',
            'thermalStatus', 'batteryTemperature')
@@ -196,7 +196,11 @@ def compare(baseline, candidate, axis, baseline_context=None, candidate_context=
     if comparable:
         for key in METRICS:
             a, b = baseline['metrics'][key], candidate['metrics'][key]
-            measured = all(summary['metrics'][key]['count'] >= summary['runSamples']*.9 for summary in (baseline,candidate))
+            # Stable clock state is not evidence of comparable path asymmetry
+            # or offset error. Keep estimates/uncertainty, but require human
+            # review instead of presenting an automatic cross-clock delta.
+            measured = key != 'estimatedE2ELatencyMs' and all(
+                summary['metrics'][key]['count'] >= summary['runSamples']*.9 for summary in (baseline,candidate))
             deltas[key] = b['mean']-a['mean'] if measured and a['mean'] is not None and b['mean'] is not None else None
     evidence = baseline_context.get('evidenceKind') if isinstance(baseline_context,dict) else 'unverified'
     if evidence not in ('physical', 'synthetic'):
@@ -207,7 +211,9 @@ def compare(baseline, candidate, axis, baseline_context=None, candidate_context=
                 reasons=reasons, meanDeltas=deltas, baseline=baseline, candidate=candidate,
                 baselineContext=export_context(baseline_context), candidateContext=export_context(candidate_context),
                 evidenceMeaning='Evidence kind and hardware conditions are operator declarations, not certified by this tool. '
-                                'Deltas are candidate minus baseline sample means; null means unavailable. Repeat matched pairs before drawing conclusions.')
+                                'Deltas are candidate minus baseline sample means; null means unavailable. '
+                                'Cross-clock E2E estimates have no automatic delta: review clock uncertainty and path asymmetry separately. '
+                                'Repeat matched pairs before drawing conclusions.')
 
 
 def export_context(context):

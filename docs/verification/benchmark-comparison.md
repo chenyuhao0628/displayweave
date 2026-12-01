@@ -35,7 +35,7 @@ Comparison exits **0** only for matched conditions; **2** saves an incomparable 
 
 ## Interpret measurements correctly
 
-Warm-up is excluded. Counts, missing values, means and nearest-rank P50/P95/P99 describe **sampled windows**. Receiver frame-age P95/P99 fields already summarize windows; a percentile of those fields is not a global per-frame percentile. Window FPS cannot establish frame-time 1%-low FPS. Missing values stay unavailable, not zero. E2E samples require stable clock state and still do not establish photon-to-photon latency. Optional metric deltas require 90% coverage in both runs.
+Warm-up is excluded. Counts, missing values, means and nearest-rank P50/P95/P99 describe **sampled windows**. Receiver frame-age P95/P99 fields already summarize windows; a percentile of those fields is not a global per-frame percentile. Window FPS cannot establish frame-time 1%-low FPS. Missing values stay unavailable, not zero. E2E samples require stable clock state and still do not establish photon-to-photon latency. Optional metric deltas require 90% coverage in both runs. Cross-clock E2E estimates never receive an automatic delta; review their clock uncertainty and path asymmetry separately. Offset-confidence samples remain visible in the report.
 
 The report preserves sample cadence, media-path changes, queue peaks through metric maxima, CPU/memory and observed memory change. It does not infer leaks, audio drift or visual fidelity from these numbers. Static-scene FPS can fall naturally. Run at least two matched pairs and inspect all results before drawing a performance conclusion.
 
@@ -59,6 +59,6 @@ Never restart WindowServer or remote-access services to clean up a test. Stop th
 
 - **Implemented:** measured media-path export, Debug TCP baseline, bounded 30-minute/2-hour recorder options, report/validation CLI and CI parser/comparison regressions.
 - **Automated:** synthetic tests cover valid comparison, mismatched settings, fallback, missing context/metrics, short or discontinuous runs, unavailable values, malformed/oversized input, CLI exit status and output preservation. Swift recorder tests cover actual CSV/JSONL schema and duration boundaries.
-- **Local automated evidence:** all 77 Swift suites plus 8 production-method fixtures and all 10 report regression tests passed. Unsigned macOS Debug/Release arm64/x86_64 and iOS Simulator SDK builds passed; 127 bilingual document pairs and release integrity checks passed.
+- **Local automated evidence:** all 77 Swift suites plus 8 production-method fixtures and all 11 report regression tests passed. Unsigned macOS Debug/Release arm64/x86_64 and iOS Simulator SDK builds passed; 127 bilingual document pairs and release integrity checks passed.
 - **Physical:** **SKIP**. The local inventory found zero ADB physical receivers, zero available iOS Simulator devices and only one built-in online display; no independent external display was online. No virtual display or two-device benchmark was started.
 - **Deferred:** actual performance numbers, A/V drift, broad hardware/cable compatibility, endurance, color and accessibility acceptance. These remain separate from successful builds or synthetic test results.

@@ -71,6 +71,17 @@ class BenchmarkReportTest(unittest.TestCase):
         self.assertEqual(result['meanDeltas'], {})
         self.assertTrue(any('targetBitrateMbps' in reason for reason in result['reasons']))
 
+    def test_cross_clock_estimates_do_not_become_automatic_deltas(self):
+        base, candidate = rows(), rows('WiFi')
+        for row in base:
+            row.update(clockState='stable', estimatedE2ELatencyMs=80, offsetConfidenceMs=2)
+        for row in candidate:
+            row.update(clockState='stable', estimatedE2ELatencyMs=30, offsetConfidenceMs=20)
+        result=report.compare(report.summarize(base), report.summarize(candidate), 'transport', context(), context())
+        self.assertTrue(result['comparable'])
+        self.assertIsNone(result['meanDeltas']['estimatedE2ELatencyMs'])
+        self.assertEqual(result['candidate']['metrics']['offsetConfidenceMs']['mean'],20)
+
     def test_media_axis_and_midrun_fallback(self):
         base=report.summarize(rows('WiFi', 'tcp'))
         candidate=rows('WiFi', 'udp')
