@@ -16,11 +16,13 @@ struct SessionRow: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title).font(.headline).fixedSize(horizontal: false, vertical: true)
                     Text(session.status).font(.callout).fixedSize(horizontal: false, vertical: true)
-                    Label("\(session.transportLabel) · \(session.sender.encrypted ? "已加密配对" : "OpenDisplay 兼容 · 未加密")",
-                          systemImage: session.sender.encrypted ? "lock.shield" : "lock.open")
+                    Label("\(session.transportLabel) · \(session.diagnostic.latest.security.label)",
+                          systemImage: session.diagnostic.latest.security == .pending ? "questionmark.shield"
+                            : session.diagnostic.latest.security == .pairedTLS ? "lock.shield" : "lock.open")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            ConnectionDiagnosticsView(snapshot: session.diagnostic)
             if !session.streamDescription.isEmpty {
                 Text(session.streamDescription).font(.caption).monospacedDigit()
             }

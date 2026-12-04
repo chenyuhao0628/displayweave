@@ -31,6 +31,15 @@ enum SenderTransport {
     case usb(udid: String?, port: UInt16)  // native usbmuxd dial; nil = first device
     case androidAdb(port: UInt16)          // localhost endpoint created by adb forward
     case androidAccessory(serial: String)  // Android Open Accessory 2.0 over IOKit USB
+
+    var diagnosticRoute: ConnectionRoute {
+        switch self {
+        case .usb: return .appleUSB
+        case .androidAdb: return .androidADB
+        case .androidAccessory: return .androidAccessory
+        case .tcp(_, let interface): return interface == nil ? .lan : .directCable
+        }
+    }
 }
 
 enum SenderDisconnectReason { case connectionLost, receiverExit }
@@ -40,6 +49,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
 
     // Status surfaced to the UI (updated on main thread).
     @MainActor var onStatus: ((String) -> Void)?
+    @MainActor var onDiagnostics: (() -> Void)?
+    let diagnostics: ConnectionDiagnosticRecorder
     @MainActor var onStats: ((Int, Double) -> Void)?   // framesSent, mbps
     @MainActor var onTargetBitrate: ((Double) -> Void)?
     @MainActor var onStreamDescription: ((String, String?) -> Void)?
@@ -305,6 +316,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
          displayCoordinator: DisplayUnitCoordinator,
          settings: StreamSettings = StreamSettings.load(), displaySerial: UInt32 = 0x0001) {
         self.securityPlan = securityPlan
+        self.diagnostics = ConnectionDiagnosticRecorder(route: transport.diagnosticRoute)
         self.transport = transport
         self.endpointName = name
         self.mode = mode
@@ -316,6 +328,15 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
     }
 
     // MARK: - Lifecycle
+
+    private func recordDiagnostic(_ stage: ConnectionStage? = nil,
+                                  security: ConnectionSecurity? = nil,
+                                  media: ConnectionMediaPath? = nil, issue: ConnectionIssue? = nil) {
+        diagnostics.record(stage, security: security, media: media, issue: issue)
+        // Read the newest snapshot at delivery, so queued UI updates cannot
+        // restore an earlier state after a failure or replacement.
+        Task { @MainActor [weak self] in self?.onDiagnostics?() }
+    }
 
     func start() async throws {
         guard !stopped else { throw CancellationError() }
@@ -331,6 +352,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
         // launch — the permission panel's Grant button triggers the system
         // dialog, so the request always has visible context.
         if !CGPreflightScreenCaptureAccess() {
+            recordDiagnostic(issue: .screenRecordingPermission)
             await status("需要屏幕录制权限，请打开设置 → 权限与诊断")
             Log.info("Screen Recording permission missing — waiting for grant via the permission panel")
             while !CGPreflightScreenCaptureAccess() {
@@ -1180,6 +1202,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
 
     private func connect() {
         guard !stopped else { return }
+        recordDiagnostic(.connecting, security: .pending, media: .pending)
         switch transport {
         case .tcp(let endpoint, let interface): connectTCP(endpoint, interface: interface)
         case .usb(let udid, let port): connectUSB(udid: udid, port: port)
@@ -1274,6 +1297,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
             return
         }
         cancelPendingReconnect()
+        recordDiagnostic(.awaitingHello, security: encrypted ? .pairedTLS : .legacyPlaintext, media: .tcp)
         connectionReady = false
         lastReceived = Date()
         receiveControl(on: conn, generation: generation)
@@ -1283,6 +1307,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
         }()
         queue.asyncAfter(deadline: .now() + helloTimeout) { [weak self] in
             guard let self, self.isCurrentConnection(conn, generation: generation), !self.connectionReady else { return }
+            self.recordDiagnostic(.failed, issue: .peerTimeout)
             self.failSecurity("未收到匹配的接收端确认，请更新对端应用并重新连接")
         }
         let endpointLabel = endpointName
@@ -1290,6 +1315,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
     }
 
     private func helloReady() {
+        recordDiagnostic(.configuring)
         Log.info("connection ready to \(endpointName)")
         connectionReady = true
         keyframeRequests.retireInFlightRequest()
@@ -1320,6 +1346,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
     }
 
     private func failSecurity(_ message: String) {
+        recordDiagnostic(.failed, issue: .authenticationFailed)
         connectionReady = false
         dialGeneration += 1
         cancelPendingReconnect()
@@ -1407,6 +1434,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
                 }
             }
             self.admission = admission
+            recordDiagnostic(.authenticating)
             admission.startClient(clientPlan)
             return
         }
@@ -1588,6 +1616,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
                             self?.onAccessoryBusy?(hint)
                         }
                     }
+                    if isBusy { self.recordDiagnostic(issue: .accessoryBusy) }
                     self.scheduleReconnect()
                 }
             }
@@ -1619,6 +1648,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
         if DisconnectGracePolicy.hasExpired(
             startedAt: since, now: now,
             graceSeconds: grace) {
+            recordDiagnostic(.failed, issue: .transportLost)
             helloContinuation?.resume(throwing: CancellationError())
             helloContinuation = nil
             if !disconnectCallbackPending {
@@ -1632,6 +1662,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
             Log.info("reconnect already scheduled — coalescing duplicate request")
             return
         }
+        recordDiagnostic(.recovering, media: .pending, issue: .transportLost)
         connectionReady = false
         dialGeneration += 1   // a USB dial still in flight must not adopt
         invalidateConnection()
@@ -2381,10 +2412,13 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
         }
         switch protocolHandshake.phase {
         case .awaitingDecoderReady:
+            recordDiagnostic(.awaitingDecoder)
             Task { [weak self] in await self?.status("正在配置解码器…") }
         case .awaitingFirstFrame:
+            recordDiagnostic(.awaitingFirstFrame)
             Task { [weak self] in await self?.status("等待首帧…") }
         case .streaming:
+            recordDiagnostic(.streaming)
             protocolFailureBudget.markStreaming()
             Task { [weak self] in await self?.status("已连接 / Streaming") }
         default:
@@ -2557,6 +2591,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
                   self.protocolHandshake.phase == phase else { return }
             switch self.protocolHandshake.timeoutAction() {
             case .retry:
+                self.recordDiagnostic(.recovering, issue: .protocolTimeout)
                 Log.info("receiver protocol timeout phase=\(phase); retrying stream config")
                 Task { [weak self] in await self?.status("接收端响应超时，正在有限重试…") }
                 self.requestKeyframe(.decoderReset)
@@ -2571,6 +2606,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
                     Task { [weak self] in await self?.status("接收端协商失败，正在进行最后一次重连…") }
                     self.scheduleReconnect()
                 case .endSession:
+                    self.recordDiagnostic(.failed, issue: .protocolTimeout)
                     Task { [weak self] in await self?.status("接收端协商失败，已停止重试") }
                     self.finishSessionAfterReceiverExit()
                 }
@@ -3388,6 +3424,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
     }
 
     private func sendStreamConfig(width: Int, height: Int, protocolRetry: Bool = false) {
+        recordDiagnostic(lastHello?.supportsProtocolV2 == true ? .configuring : .legacyUnconfirmed)
         staticFrameGate.resetForNewConfiguration()
         cancelSettledCrispRefresh()
         let transportName: String
@@ -3770,6 +3807,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
                       self.protocolIdentity.sessionEpoch == sessionEpoch,
                       let session, self.udpMediaSession === session else { return }
                 Log.info("UDP-MEDIA-READY sessionEpoch=\(sessionEpoch) localPort=\(localPort)")
+                self.recordDiagnostic(media: .udp)
                 self.refreshUDPFastPlaneSinksOnQueue()
                 self.requestKeyframe(.streamReconfigure)
                 self.replayStaticKeyframeImmediatelyIfNeeded()
@@ -3813,6 +3851,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
                       self.protocolIdentity.sessionEpoch == sessionEpoch,
                       let session, self.udpMediaSession === session else { return }
                 Log.info("UDP-MEDIA-FALLBACK sessionEpoch=\(sessionEpoch) reason=\(reason); resuming TCP media framing")
+                self.recordDiagnostic(media: .tcp, issue: .udpFallback)
                 self.udpMediaSession?.stop()
                 self.udpMediaSession = nil
                 self.activeUDPMediaSessionEpoch = 0

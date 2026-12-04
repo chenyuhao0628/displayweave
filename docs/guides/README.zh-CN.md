@@ -17,4 +17,5 @@
 - [OpenDisplay 与 DisplayWeave 互连](opendisplay-compatibility.zh-CN.md)
 - [Pencil 高级输入](pencil-advanced.zh-CN.md)
 - [安全连接与配对](secure-transport.zh-CN.md)
+- [连接阶段与脱敏诊断导出](connection-diagnostics.zh-CN.md)
 - [隐私与本地数据](../../public/privacy.zh-CN.html)

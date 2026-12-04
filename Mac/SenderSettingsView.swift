@@ -227,6 +227,10 @@ struct SenderSettingsView: View {
     }
     @ViewBuilder private var diagnosticControls: some View {
     Toggle("发送诊断统计", isOn: setting(\.enableDebugStats))
+    ConnectionDiagnosticExportButton(report: { controller.diagnosticReport() })
+    if let latest = controller.diagnosticArchive.sessions.last {
+        ConnectionDiagnosticsView(snapshot: latest)
+    }
 
 #if DEBUG
     DisclosureGroup("短时测试（实验性）") {

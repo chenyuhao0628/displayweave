@@ -175,6 +175,8 @@ run_test UsbmuxCancellationSelfTest \
 
 run_test SessionLifetimeSelfTest \
   Mac/SessionLifetime.swift MacTests/SessionLifetimeSelfTest.swift
+run_test ConnectionDiagnosticsSelfTest \
+  Mac/ConnectionDiagnostics.swift MacTests/ConnectionDiagnosticsSelfTest.swift
 
 run_test BoundedLogWriterSelfTest \
   Shared/BoundedLogWriter.swift MacTests/BoundedLogWriterSelfTest.swift

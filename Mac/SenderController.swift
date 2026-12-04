@@ -45,6 +45,16 @@ final class SenderController: ObservableObject {
     }
 
     @Published var sessions: [DeviceSession] = []
+    @Published private(set) var diagnosticArchive = ConnectionDiagnosticArchive()
+
+    func diagnosticReport() -> ConnectionDiagnosticReport {
+        let hasDevices = !discovered.isEmpty || !usbDevices.isEmpty || !androidUsbDevices.isEmpty || !sessions.isEmpty
+        let discovery: ConnectionDiscoveryState = !roleEnabled ? .stopped
+            : localNetworkDenied ? .permissionDenied : hasDevices ? .devicesFound : .searching
+        return ConnectionDiagnosticReport(
+            sessions: diagnosticArchive.sessions + sessions.map { $0.sender.diagnostics.snapshot() },
+            discovery: discovery)
+    }
     @Published private(set) var securityStatus: String?
     @Published private(set) var discoveryStatus: String?
     @Published private(set) var localNetworkDenied = false
@@ -988,6 +998,9 @@ final class SenderController: ObservableObject {
             securityStatus = nil
         } catch {
             securityStatus = "\(name)：\(error.localizedDescription)"
+            let diagnostic = ConnectionDiagnosticRecorder(route: transport.diagnosticRoute)
+            diagnostic.record(.failed, issue: .pairingRequired)
+            diagnosticArchive.append(diagnostic.snapshot())
             if case .androidAdb(let mapping) = target, let manager = androidForwardManager {
                 Task { await manager.remove(sessionID: mapping.sessionID) }
             }
@@ -998,6 +1011,11 @@ final class SenderController: ObservableObject {
                                displayCoordinator: displayCoordinator,
                                settings: settings, displaySerial: Self.displaySerial(for: id))
         let session = DeviceSession(id: id, target: target, name: name, sender: sender)
+        sender.onDiagnostics = { [weak self, weak session] in
+            guard let self, let session, self.roleEnabled,
+                  self.sessions.contains(where: { $0 === session }) else { return }
+            session.diagnostic = session.sender.diagnostics.snapshot()
+        }
         sender.onCaptureStoppedByUser = { [weak self, weak session] in
             guard let self, let session, self.sessions.contains(where: { $0 === session }) else { return }
             self.disconnect(session)
@@ -1083,6 +1101,8 @@ final class SenderController: ObservableObject {
         }
         sender.onDisconnected = { [weak self, weak session] reason in
             guard let self, let session, self.roleEnabled, self.sessions.contains(where: { $0 === session }) else { return }
+            session.sender.diagnostics.record(reason == .connectionLost ? .failed : .stopped,
+                issue: reason == .connectionLost ? .transportLost : .receiverExited)
             if case .androidAdb(let mapping) = session.target {
                 self.recoverAndroidAdb(session: session, mapping: mapping)
             } else if case .androidAccessory(let serial) = session.target {
@@ -1137,6 +1157,8 @@ final class SenderController: ObservableObject {
         }) { [weak self, weak session] error in
             guard let self, let session, self.sessions.contains(where: { $0 === session }) else { return }
             Log.info("sender pipeline failed: \(error)")
+            session.sender.diagnostics.record(.failed, issue: .pipelineFailed)
+            session.diagnostic = session.sender.diagnostics.snapshot()
             session.failed = true
             session.status = "失败：\(error.localizedDescription)"
             switch session.target {
@@ -1299,6 +1321,7 @@ final class SenderController: ObservableObject {
 
     /// User-initiated disconnect: also opt the device out of auto-connect.
     func disconnect(_ session: DeviceSession) {
+        session.sender.diagnostics.record(.stopped, issue: .userDisconnected)
         if let peer = macPeerID(session) {
             macLANPolicy.disconnect(peer)
             macLANRecoveryTasks[peer]?.cancel()
@@ -1325,6 +1348,8 @@ final class SenderController: ObservableObject {
 
     @discardableResult
     private func end(_ session: DeviceSession) -> Task<Void, Never> {
+        session.sender.diagnostics.record(.stopped)
+        diagnosticArchive.append(session.sender.diagnostics.snapshot())
         let captureCleanup = session.lifetime.stop()
         sessions.removeAll { $0 === session }
         refreshWiFiAdvisory()

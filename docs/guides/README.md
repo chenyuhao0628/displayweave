@@ -17,4 +17,5 @@ Installation, pairing, display controls and input.
 - [Connecting OpenDisplay and DisplayWeave](opendisplay-compatibility.md)
 - [Advanced Pencil input](pencil-advanced.md)
 - [Secure connections and pairing](secure-transport.md)
+- [Connection stages and private diagnostic export](connection-diagnostics.md)
 - [Privacy and local data](../../public/privacy.html)
