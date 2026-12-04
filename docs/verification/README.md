@@ -7,6 +7,7 @@ Reproduction procedures, selected source acceptance and physical-test boundaries
 [All documentation](../README.md)
 
 - [Short Benchmark Guide](benchmark-guide.md)
+- [Controlled comparison and physical acceptance](benchmark-comparison.md)
 - [Latency Measurement](latency-measurement.md)
 - [Mac 4K latency: source changes and local evidence](mac-4k-latency.md)
 - [Quick recovery checklist](quick-recovery-checklist.md)

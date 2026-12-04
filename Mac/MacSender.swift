@@ -275,6 +275,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
     private weak var audioAttachedStream: SCStream?
 
     private let benchmarkClock = ContinuousClock()
+    private let benchmarkTCPOnly: Bool
     private var benchmarkRecorder: BenchmarkRecorder?
     private var benchmarkStartedAt: ContinuousClock.Instant?
     private var benchmarkPhasePolicy: BenchmarkPhasePolicy?
@@ -317,6 +318,11 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
          settings: StreamSettings = StreamSettings.load(), displaySerial: UInt32 = 0x0001) {
         self.securityPlan = securityPlan
         self.diagnostics = ConnectionDiagnosticRecorder(route: transport.diagnosticRoute)
+#if DEBUG
+        self.benchmarkTCPOnly = BenchmarkLaunchOptions.parse(ProcessInfo.processInfo.arguments).tcpOnly
+#else
+        self.benchmarkTCPOnly = false
+#endif
         self.transport = transport
         self.endpointName = name
         self.mode = mode
@@ -3753,7 +3759,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
 
     private func ensureUDPMediaPlaneAfterStreamConfig() {
         guard connectionReady, let info = lastHello else { return }
-        guard case .tcp(_, let interface) = transport,
+        guard !benchmarkTCPOnly, case .tcp(_, let interface) = transport,
               UDPMediaActivationPolicy.shouldActivateUDPMedia(
                 peerSupportsUDP: info.supportsUDPMediaV1,
                 pinnedInterfaceName: interface?.name
@@ -3944,7 +3950,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
             totalPendingWork: Double(pendingSends + pendingEncodes),
             pendingEncodePeak: Double(benchmarkPendingEncodePeak),
             macQueue: Double(pendingSends), macDrops: Double(lastMacDropsSnapshot),
-            macCPU: benchmarkCPU.sample(), macMemory: Self.residentMemoryMB())
+            macCPU: benchmarkCPU.sample(), macMemory: Self.residentMemoryMB(),
+            mediaPath: udpMediaSession?.isReady == true ? "udp" : "tcp")
         do {
             try recorder.append(sample)
             lastAdaptiveDecision = nil

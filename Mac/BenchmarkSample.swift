@@ -117,6 +117,7 @@ struct BenchmarkSample {
     var phase: String
     var deviceModel: String
     var transport: String
+    var mediaPath: String?
     var codec: String
     var resolution: BenchmarkResolution
     var requestedFps: Double
@@ -261,7 +262,7 @@ struct BenchmarkSample {
          pendingSends: Double?, pendingEncodes: Double? = nil,
          totalPendingWork: Double? = nil, pendingEncodePeak: Double? = nil,
          macQueue: Double?,
-         macDrops: Double?, macCPU: Double?, macMemory: Double?) {
+         macDrops: Double?, macCPU: Double?, macMemory: Double?, mediaPath: String? = nil) {
         self.timestamp = timestamp
         self.monotonicElapsed = monotonicElapsed
         self.runId = runId
@@ -270,6 +271,7 @@ struct BenchmarkSample {
         self.phase = phase
         self.deviceModel = deviceModel
         self.transport = transport
+        self.mediaPath = mediaPath
         self.codec = codec
         self.resolution = resolution
         self.requestedFps = requestedFps
@@ -425,7 +427,7 @@ struct BenchmarkSample {
         "networkState", "keyframeCount", "averageKeyframeSize",
         "peakFrameSize", "keyframeQueueDepth", "keyframeFrameAgeP95Ms",
         "keyframeRequestReason", "keyframeRequestCount", "keyframeCoalescedCount",
-        "decoderRecoveryEvent"
+        "decoderRecoveryEvent", "mediaPath"
     ]
 
     var csvFields: [String] {
@@ -485,7 +487,7 @@ struct BenchmarkSample {
          number(keyframeQueueDepth), number(keyframeFrameAgeP95Ms),
          keyframeRequestReason ?? Self.notAvailable, number(keyframeRequestCount),
          number(keyframeCoalescedCount),
-         decoderRecoveryEvent ?? Self.notAvailable]
+         decoderRecoveryEvent ?? Self.notAvailable, mediaPath ?? Self.notAvailable]
     }
 
     func csv(includeHeader: Bool) -> String {
@@ -599,7 +601,8 @@ struct BenchmarkSample {
             "keyframeRequestReason": keyframeRequestReason,
             "keyframeRequestCount": keyframeRequestCount,
             "keyframeCoalescedCount": keyframeCoalescedCount,
-            "decoderRecoveryEvent": decoderRecoveryEvent
+            "decoderRecoveryEvent": decoderRecoveryEvent,
+            "mediaPath": mediaPath
         ]
         for (key, value) in optional {
             if let number = value as? Double {

@@ -8,6 +8,7 @@ Run tools from the repository root. See [development](../docs/development/workfl
 | --- | --- |
 | Generate / build / launch Mac | `generate.sh`, `run.sh` → `script/build_and_run.sh` |
 | Swift policy and production-method fixtures | `tools/run-swift-self-tests.sh` |
+| Controlled benchmark reports | `benchmark-report.py`, `test-benchmark-report.py`; [comparison and physical acceptance](../docs/verification/benchmark-comparison.md) |
 | Isolated TLS / identity / receiver runtime checks | `test-tls-interop.py`, `test-apple-keychain.py`, `test-secure-ios-receiver.py`, `test-secure-android-receiver.py`, `test-android-experience.py` |
 | Packaging / identity | `package-release.sh`, `mac_signing.py`, `apple-distribution.py` |
 | Update integrity | `generate-android-update-manifest.sh`, `verify-update-release.sh`, `check-release-links.sh` |

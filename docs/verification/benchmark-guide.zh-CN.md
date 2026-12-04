@@ -1,14 +1,14 @@
 [English](benchmark-guide.md) | [简体中文](benchmark-guide.zh-CN.md)
 
-# 短时 Benchmark 指南
+# Benchmark 指南
 
-DisplayWeave 的 Debug-only Short Benchmark 只记录 Sender 与 Receiver 的真实样本，不会自动拖动窗口、滚动浏览器、切换 Transport，也不会补造缺失样本。操作者负责执行指定场景，并保留所有中止或失败的 run。
+DisplayWeave 的 Debug-only Benchmark 只记录 Sender 与 Receiver 的真实样本，不会自动拖动窗口、滚动浏览器、切换 Transport，也不会补造缺失样本。操作者负责执行指定场景，并保留所有中止或失败的 run。源码扩展增加实际媒体路径导出、仅对进程有效的 TCP 基线和可选耐久时长，不代表现有下载已经包含。
 
 ## Run 格式
 
 1. 只连接一个 Receiver，等待温度与供电状态稳定。
 2. 固定 commit、Mac、Receiver、分辨率、scale、codec、请求 FPS、目标码率、transport、场景和起始温度；每次只改变一个主要变量。
-3. 在 **Short Benchmark (Experimental)** 中选择场景和时长并开始记录。
+3. 在权限与诊断中的**性能与耐久测试（实验性）**选择场景和时长并开始记录。
 4. 在 30 秒 `warmup` 和随后选定的 `run` 阶段持续执行同一场景。
 5. Frame Age 或队列持续增长、设备降频、画面失败或测试条件改变时立即停止。保留输出并标注原因，不得删除不利样本。
 
@@ -18,9 +18,11 @@ DisplayWeave 的 Debug-only Short Benchmark 只记录 Sender 与 Receiver 的真
 | --- | ---: | ---: | --- |
 | Standard | 30 秒 | 3 分钟 | 必需的短时对比 |
 | Extended | 30 秒 | 5 分钟 | 本地工程检查 |
-| Optional | 30 秒 | 10 分钟 | 单次本地测试上限 |
+| Optional | 30 秒 | 10 分钟 | 更长的本地工程检查 |
+| Endurance | 30 秒 | 30 分钟 | 明确选择、有人监督的耐久测试 |
+| Soak | 30 秒 | 120 分钟 | 单次测试上限，需要监督 |
 
-每个受控组合至少运行 2 次，条件允许时运行第 3 次。本轮不要求 30 分钟或 2 小时耐久测试。
+每个受控组合至少运行 2 次，条件允许时运行第 3 次。长时选项用于真机验收，需要合适的显示器／设备环境；短时结果不证明耐久。
 
 ## 场景
 
@@ -50,7 +52,7 @@ DisplayWeave 的 Debug-only Short Benchmark 只记录 Sender 与 Receiver 的真
 
 两种文件都包含 `runId`、`sessionId`、`scene`、`phase`、wall `timestamp` 和 monotonic elapsed milliseconds。Schema 记录：
 
-- device model、transport、codec、width、height、requested FPS；
+- device model、transport、实际 TCP／UDP `mediaPath`、codec、width、height、requested FPS；
 - Mac 虚拟显示器和 Android 屏幕的实际刷新率；
 - capture、encoded、sent、received、decoded、rendered FPS；
 - target bitrate、actual wire bitrate、平均编码帧大小；
@@ -66,3 +68,5 @@ Producer 不可用不等于零：CSV 使用 `notAvailable`；JSONL 的可选指�
 使用匹配 run 的 median 和 P95，不挑选单个有利瞬间。当前文件可对比 rendered FPS、Frame Age 分布、RTT、队列快照和 Mac/Android aggregate drops。Target Bitrate 与 Actual Bitrate 必须分列；更高码率是画质变量，不是更低延迟的证据。分类 Android drop 次数/原因，以及关键帧请求、接收、合并次数、大小和队列快照已经是 recorder 字段。Android 分配/GC 字段也已记录，详见[缓冲所有权和指标约定](../reference/android-binary-frame-header-v2.zh-CN.md)。1% low 聚合和视觉稳定性仍需另行计算或人工标注；未观察时必须写不可用。
 
 现有设备上的 3 分钟 USB/WiFi A/B 矩阵仍待真实执行。Recorder 已存在不代表 Benchmark 已完成。
+
+参见[受控对比与真机验收](benchmark-comparison.zh-CN.md)，了解报告 CLI、操作者上下文、同条件检查及 30 分钟／2 小时验收矩阵。报告保留缺失值，并区分采样窗口分位数与逐帧分布。

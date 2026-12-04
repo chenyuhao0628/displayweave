@@ -46,7 +46,7 @@ enum BenchmarkScene: String, CaseIterable {
 }
 
 enum BenchmarkDuration: Int, CaseIterable {
-    case standard = 180, extended = 300, optional = 600
+    case standard = 180, extended = 300, optional = 600, endurance = 1800, soak = 7200
     var label: String { "\(rawValue / 60) min" }
 }
 
@@ -54,6 +54,7 @@ struct BenchmarkLaunchOptions: Equatable {
     var autoStart: Bool
     var scene: BenchmarkScene
     var duration: BenchmarkDuration
+    var tcpOnly = false
 
     static func parse(_ arguments: [String]) -> BenchmarkLaunchOptions {
         func value(after flag: String) -> String? {
@@ -66,7 +67,8 @@ struct BenchmarkLaunchOptions: Equatable {
             scene: value(after: "-benchmark-scene")
                 .flatMap(BenchmarkScene.init(rawValue:)) ?? .staticDesktop,
             duration: value(after: "-benchmark-duration")
-                .flatMap(Int.init).flatMap(BenchmarkDuration.init(rawValue:)) ?? .standard)
+                .flatMap(Int.init).flatMap(BenchmarkDuration.init(rawValue:)) ?? .standard,
+            tcpOnly: arguments.contains("-benchmark-tcp-only"))
     }
 }
 

@@ -7,6 +7,7 @@
 [全部文档](../README.zh-CN.md)
 
 - [短时 Benchmark 指南](benchmark-guide.zh-CN.md)
+- [受控对比与真机验收](benchmark-comparison.zh-CN.md)
 - [延迟测量](latency-measurement.zh-CN.md)
 - [Mac 4K 延迟：源码改动与本机证据](mac-4k-latency.zh-CN.md)
 - [快速异常恢复清单](quick-recovery-checklist.zh-CN.md)

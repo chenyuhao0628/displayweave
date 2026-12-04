@@ -130,6 +130,7 @@ jobs:
           python tools/test-workspace-cleanup.py
           python tools/test-docs-check.py
           python tools/test-release-packaging.py
+          python tools/test-benchmark-report.py
       - run: python tools/export-brand-assets.py --check
       - run: pnpm build
       - run: pnpm run check:docs
