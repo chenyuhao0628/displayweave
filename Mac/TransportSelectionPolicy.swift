@@ -74,17 +74,6 @@ enum ReconnectHandshakePolicy {
     }
 }
 
-enum ReconnectPeerReadinessEvent: Equatable, Sendable {
-    case socketReady
-    case peerMessage
-}
-
-enum ReconnectPeerReadinessPolicy {
-    static func clearsDisconnectGrace(for event: ReconnectPeerReadinessEvent) -> Bool {
-        event == .peerMessage
-    }
-}
-
 enum DisconnectGracePolicy {
     static let initialConnectGraceSeconds: TimeInterval = 30
 
