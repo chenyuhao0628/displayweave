@@ -184,6 +184,11 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
     private var reconnectGeneration: UInt64 = 0
     private var reconnectWorkItem: DispatchWorkItem?
 
+    // Sender-queue state: set when UDP discards an encoded frame (cleared by the
+    // next IDR), and the UDP session that last accepted video.
+    private var awaitingKeyframeAfterMediaDrop = false
+    private weak var udpVideoCarrier: UDPMediaSenderSession?
+
     // Liveness: both sides ping every 2s; if nothing arrives for 5s the link
     // is half-open (e.g. usbmuxd accepted but the device is gone) — reconnect.
     private var lastPeerActivity = ProcessInfo.processInfo.systemUptime
@@ -3166,19 +3171,49 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
             isKeyframe: isKeyframe,
             latencyMs: Date().timeIntervalSince(encodeStart) * 1000)
         staticFrameGate.markFrameEncoded()
-        if case .tcp = transport,
-           let udp = udpMediaSession,
-           udp.isReady {
-            if udp.sendFrame(
-               annexB: data,
-               isKeyframe: isKeyframe,
-               captureTimestampMs: capturedAtMs,
-               configVersion: protocolFrameIdentity?.configVersion ?? max(protocolIdentity.configVersion, 1)
-            ) { return }
-            // Queue/size rejection retires UDP. Predictive frames may depend on
-            // queued UDP work that was discarded; resume TCP with a new IDR.
-            requestKeyframe(.encodedFrameDiscarded)
-            if !isKeyframe { return }
+        // After a frame was discarded on UDP, predictive frames reference data the
+        // receiver never got. Drop them on every path until the requested IDR.
+        if awaitingKeyframeAfterMediaDrop {
+            guard isKeyframe else { return }
+            awaitingKeyframeAfterMediaDrop = false
+        }
+        if case .tcp = transport, let udp = udpMediaSession {
+            let submission: UDPMediaFrameSubmission? // nil: UDP never carried video
+            if udp.isReady {
+                submission = udp.submitFrame(
+                    annexB: data,
+                    isKeyframe: isKeyframe,
+                    captureTimestampMs: capturedAtMs,
+                    configVersion: protocolFrameIdentity?.configVersion ?? max(protocolIdentity.configVersion, 1)
+                )
+            } else if udpVideoCarrier === udp {
+                // Retired asynchronously (e.g. feedback timeout) before the
+                // fallback callback ran: same recovery as a rejected submission.
+                submission = .unavailable
+            } else {
+                submission = nil
+            }
+            switch submission {
+            case .accepted?:
+                udpVideoCarrier = udp
+                return
+            case .dropped?:
+                // Momentary UDP backlog: keep UDP and recover with a fresh IDR.
+                awaitingKeyframeAfterMediaDrop = true
+                requestKeyframe(.encodedFrameDiscarded)
+                return
+            case nil:
+                break
+            case .unavailable?:
+                // UDP was retired; queued UDP work may be gone. A keyframe can
+                // continue on TCP now, predictive frames wait for the next IDR.
+                udpVideoCarrier = nil
+                requestKeyframe(.encodedFrameDiscarded)
+                guard isKeyframe else {
+                    awaitingKeyframeAfterMediaDrop = true
+                    return
+                }
+            }
         }
         sendFramed(framed)
     }

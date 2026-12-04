@@ -906,11 +906,15 @@ public final class OpenDisplayServer implements NsdAdvertiser.Listener {
                                             long gen,
                                             long epoch,
                                             UdpMediaProtocol.FrameEnvelope frame) {
-                                        udpMediaSlot.dispatchFrame(transportEvents, gen, udpCfg, () -> {
+                                        UdpMediaLifecycleSlot.FrameDispatch dispatch = udpMediaSlot.dispatchFrame(
+                                                transportEvents, gen, udpCfg, frame.isKeyframe, () -> {
                                             if (running) {
                                                 handleUdpFrame(gen, epoch, frame);
                                             }
                                         });
+                                        if (dispatch == UdpMediaLifecycleSlot.FrameDispatch.DROPPED_NEEDS_KEYFRAME) {
+                                            onKeyframeNeeded(gen, epoch, "udp-frame-backlog");
+                                        }
                                     }
 
                                     @Override
@@ -1959,6 +1963,9 @@ public final class OpenDisplayServer implements NsdAdvertiser.Listener {
         private Long lastCursorSequence;
         private int pendingFrameDeliveries;
         private static final int MAX_PENDING_FRAME_DELIVERIES = 2;
+        private final UdpMediaBacklogPolicy frameBacklog =
+                new UdpMediaBacklogPolicy(MAX_PENDING_FRAME_DELIVERIES);
+        private boolean awaitingKeyframeAfterDrop;
 
         synchronized void markStarted() {
             running = true;
@@ -1986,15 +1993,37 @@ public final class OpenDisplayServer implements NsdAdvertiser.Listener {
                     && session.matchesConfiguration(generation, config);
         }
 
-        boolean dispatchFrame(java.util.concurrent.Executor executor, long generation,
-                              UdpMediaProtocol.ConfigMessage config, Runnable work) {
+        enum FrameDispatch { DISPATCHED, DROPPED, DROPPED_NEEDS_KEYFRAME, CLOSED }
+
+        FrameDispatch dispatchFrame(java.util.concurrent.Executor executor, long generation,
+                                    UdpMediaProtocol.ConfigMessage config, boolean isKeyframe,
+                                    Runnable work) {
+            return dispatchFrame(executor, generation, config, isKeyframe, System.nanoTime(), work);
+        }
+
+        /**
+         * A momentary decoder backlog drops frames and asks once for a keyframe;
+         * predictive frames wait for it. Only a backlog that does not drain within
+         * the sustained window closes UDP so the sender's silence deadline restores TCP.
+         */
+        FrameDispatch dispatchFrame(java.util.concurrent.Executor executor, long generation,
+                                    UdpMediaProtocol.ConfigMessage config, boolean isKeyframe,
+                                    long nowNs, Runnable work) {
             UdpMediaReceiverSession owner;
             synchronized (this) {
-                if (!matchesConfiguration(generation, config)) return false;
+                if (!matchesConfiguration(generation, config)) return FrameDispatch.CLOSED;
                 owner = session;
-                if (pendingFrameDeliveries >= MAX_PENDING_FRAME_DELIVERIES) {
-                    owner.close();
-                    return false;
+                switch (frameBacklog.evaluate(pendingFrameDeliveries, nowNs)) {
+                    case RETIRE:
+                        owner.close();
+                        return FrameDispatch.CLOSED;
+                    case DROP:
+                        if (awaitingKeyframeAfterDrop) return FrameDispatch.DROPPED;
+                        awaitingKeyframeAfterDrop = true;
+                        return FrameDispatch.DROPPED_NEEDS_KEYFRAME;
+                    default:
+                        if (awaitingKeyframeAfterDrop && !isKeyframe) return FrameDispatch.DROPPED;
+                        awaitingKeyframeAfterDrop = false;
                 }
                 pendingFrameDeliveries++;
             }
@@ -2006,11 +2035,11 @@ public final class OpenDisplayServer implements NsdAdvertiser.Listener {
                         synchronized (this) { pendingFrameDeliveries--; }
                     }
                 });
-                return true;
+                return FrameDispatch.DISPATCHED;
             } catch (java.util.concurrent.RejectedExecutionException rejected) {
                 synchronized (this) { pendingFrameDeliveries--; }
                 owner.close();
-                return false;
+                return FrameDispatch.CLOSED;
             }
         }
 
@@ -2047,6 +2076,7 @@ public final class OpenDisplayServer implements NsdAdvertiser.Listener {
                     session = candidateSession;
                     audioPlayer = candidateAudio;
                     lastCursorSequence = null;
+                    awaitingKeyframeAfterDrop = false;
                 }
             }
             closeQuietly(displacedSession, displacedAudio);
