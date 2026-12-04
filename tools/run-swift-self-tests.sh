@@ -177,6 +177,9 @@ run_test SessionLifetimeSelfTest \
   Mac/SessionLifetime.swift MacTests/SessionLifetimeSelfTest.swift
 run_test ConnectionDiagnosticsSelfTest \
   Mac/ConnectionDiagnostics.swift MacTests/ConnectionDiagnosticsSelfTest.swift
+run_test ConnectionRecoveryFaultSelfTest \
+  "${settings[@]}" Mac/TransportSelectionPolicy.swift Mac/ReceiverControlLivenessPolicy.swift \
+  MacTests/ConnectionRecoveryFaultSelfTest.swift
 
 run_test BoundedLogWriterSelfTest \
   Shared/BoundedLogWriter.swift MacTests/BoundedLogWriterSelfTest.swift
@@ -273,5 +276,6 @@ python3 tools/test-ios-media-lifecycle.py
 python3 tools/test-mac-media-lifecycle.py
 python3 tools/test-desktop-match-update.py
 python3 tools/test-collect-mac-display-evidence.py
+python3 tools/test-sender-recovery.py
 
-echo "Swift standalone self-tests PASS ($tests_run suites + capture/load/admission/desktop-update/collector/media-lifecycle fixtures)"
+echo "Swift standalone self-tests PASS ($tests_run suites + capture/load/admission/desktop-update/collector/media-lifecycle/sender-recovery fixtures)"

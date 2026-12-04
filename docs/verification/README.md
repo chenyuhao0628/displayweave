@@ -10,6 +10,7 @@ Reproduction procedures, selected source acceptance and physical-test boundaries
 - [Latency Measurement](latency-measurement.md)
 - [Mac 4K latency: source changes and local evidence](mac-4k-latency.md)
 - [Quick recovery checklist](quick-recovery-checklist.md)
+- [Connection recovery fault regression](connection-recovery-faults.md)
 - [Reliability and experience upgrade](reliability-experience-upgrade.md)
 - [Source hardening review — 2026-11-29](source-hardening-2026-11-29.md)
 - [Android USB vs WiFi Benchmark](usb-vs-wifi-benchmark.md)

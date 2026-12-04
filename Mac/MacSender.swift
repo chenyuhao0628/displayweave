@@ -146,7 +146,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
     // (the user may start the Mac side first); once connected, a device that
     // stays gone past the grace ends the session via onDisconnected.
     private var everConnected = false
-    private var disconnectedSince: Date?
+    private var disconnectedSince: TimeInterval?
     private var disconnectGraceSeconds: TimeInterval {
         if case .androidAccessory = transport { return 20 }
         return 10
@@ -191,7 +191,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
 
     // Liveness: both sides ping every 2s; if nothing arrives for 5s the link
     // is half-open (e.g. usbmuxd accepted but the device is gone) — reconnect.
-    private var lastReceived = Date()
+    private var lastPeerActivity = ProcessInfo.processInfo.systemUptime
     private var dropsTotal = 0
 
     // Sample pointer position independently of video encoding. The receiver
@@ -1031,7 +1031,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
         queue.async { [weak self] in
             guard let self, !self.stopped else { return }
             Log.info("manual reconnect requested")
-            self.disconnectedSince = Date()   // fresh grace window
+            self.disconnectedSince = ProcessInfo.processInfo.systemUptime // fresh monotonic grace window
             self.disconnectCallbackPending = false
             self.scheduleReconnect()
         }
@@ -1299,7 +1299,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
         cancelPendingReconnect()
         recordDiagnostic(.awaitingHello, security: encrypted ? .pairedTLS : .legacyPlaintext, media: .tcp)
         connectionReady = false
-        lastReceived = Date()
+        lastPeerActivity = ProcessInfo.processInfo.systemUptime
         receiveControl(on: conn, generation: generation)
         let helloTimeout: TimeInterval = {
             if case .androidAccessory = transport, !everConnected { return 25 }
@@ -1342,7 +1342,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
         if let path = connection?.currentPath {
             Log.info("TRANSPORT-PATH wiredEthernet=\(path.usesInterfaceType(.wiredEthernet)) wifi=\(path.usesInterfaceType(.wifi)) loopback=\(path.usesInterfaceType(.loopback)) pinnedInterface=\(directLinkInterfaceName ?? "system-route")")
         }
-        lastReceived = Date()  // fresh grace period for the watchdog
+        recordValidatedPeerActivity() // hello has passed identity and geometry validation
     }
 
     private func failSecurity(_ message: String) {
@@ -1623,13 +1623,13 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
         }
     }
 
-    private func scheduleReconnect(failureObservedAt: Date = Date()) {
-        guard !stopped else { return }
+    private func scheduleReconnect(failureObservedAt: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        guard !stopped, !disconnectCallbackPending else { return }
         desktopInput.reset()
         pencilActions.reset(); pencilExtendedNegotiated = false
         inputInjector?.cancelPress()
         pencilNegotiated = false
-        let now = Date()
+        let now = ProcessInfo.processInfo.systemUptime
         let grace = DisconnectGracePolicy.graceSeconds(
             everConnected: everConnected,
             reconnectGraceSeconds: disconnectGraceSeconds)
@@ -1649,13 +1649,16 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
             startedAt: since, now: now,
             graceSeconds: grace) {
             recordDiagnostic(.failed, issue: .transportLost)
+            connectionReady = false
+            dialGeneration += 1
+            cancelPendingReconnect()
+            invalidateConnection()
             helloContinuation?.resume(throwing: CancellationError())
             helloContinuation = nil
-            if !disconnectCallbackPending {
-                disconnectCallbackPending = true
-                Log.info("device gone for >\(Int(grace))s — ending session")
-                Task { @MainActor [weak self] in self?.onDisconnected?(.connectionLost) }
-            }
+            // The entry guard already excludes a pending callback.
+            disconnectCallbackPending = true
+            Log.info("device gone for >\(Int(grace))s — ending session")
+            Task { @MainActor [weak self] in self?.onDisconnected?(.connectionLost) }
             return
         }
         guard reconnectWorkItem == nil else {
@@ -1866,13 +1869,13 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
             if self.connectionReady { self.desktopInput.refresh() }
             if self.connectionReady && self.pencilExtendedNegotiated { self.pencilActions.refresh() }
             if !AXIsProcessTrusted() { self.inputInjector?.cancelPress() }
-            if self.connectionReady, Date().timeIntervalSince(self.lastReceived) > 5 {
+            if self.connectionReady, ProcessInfo.processInfo.systemUptime - self.lastPeerActivity > 5 {
                 Log.info("watchdog: nothing from the phone for >5s — reconnecting")
                 Task { [weak self] in await self?.status("连接无响应，正在重新连接…") }
                 // Anchor the 10-second grace to the last proof that the peer
                 // was alive. Starting it here would add the watchdog's five
                 // seconds to the advertised disconnect timeout.
-                self.scheduleReconnect(failureObservedAt: self.lastReceived)
+                self.scheduleReconnect(failureObservedAt: self.lastPeerActivity)
             }
             // A reconnect on a static screen produces no capture frames, so
             // the receiver would stay black — replay the last frame as IDR.
@@ -2084,12 +2087,13 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
         }
     }
 
+    private func recordValidatedPeerActivity() {
+        lastPeerActivity = ProcessInfo.processInfo.systemUptime
+        disconnectedSince = nil
+        disconnectCallbackPending = false
+    }
+
     private func handleControl(_ payload: Data) {
-        lastReceived = Date()
-        if ReconnectPeerReadinessPolicy.clearsDisconnectGrace(for: .peerMessage) {
-            disconnectedSince = nil
-            disconnectCallbackPending = false
-        }
         guard let obj = try? JSONSerialization.jsonObject(with: payload) as? [String: Any],
               let type = obj["type"] as? String else {
             Log.info("unparseable control message (\(payload.count) bytes)")
@@ -2098,6 +2102,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
         // A new connection must identify itself before it can drive input,
         // telemetry, decoder negotiation or re-use captured frames.
         guard connectionReady || type == "hello" else { return }
+        if ReceiverControlLivenessPolicy.isHeartbeat(type: type, object: obj, peerReady: connectionReady) {
+            recordValidatedPeerActivity()
+        }
         if let action = ReceiverControlPolicy.closureAction(
             messageType: type,
             peer: receiverPeerKind
@@ -2110,7 +2117,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
         case "ping":
             // Echo with our clock so the phone can estimate the offset
             // (NTP-style) and compute true end-to-end frame latency.
-            if let t = obj["t"] as? Double {
+            if ReceiverControlLivenessPolicy.isHeartbeat(type: type, object: obj, peerReady: connectionReady),
+               let t = obj["t"] as? Double {
                 let received = Date().timeIntervalSince1970 * 1000
                 let sent = Date().timeIntervalSince1970 * 1000
                 if let pong = try? BenchmarkControlPolicy.pongData(
@@ -2120,6 +2128,8 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
                     sendJSONFrame(String(decoding: pong, as: UTF8.self))
                 }
             }
+        case "pong":
+            break // Legacy peers may answer our ping instead of sending their own.
         case "macReceiverStats":
             if settings.enableDebugStats,
                let data = try? JSONSerialization.data(withJSONObject: obj, options: .sortedKeys),
@@ -2406,6 +2416,7 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
             Log.info("ignored stale/out-of-order receiver progress type=\(type) epoch=\(sessionEpoch) config=\(configVersion)")
             return
         }
+        recordValidatedPeerActivity()
         if type == "decoderReady",
            let selectedDecoderMaxFps = int64(object["selectedDecoderMaxFps"]) {
             applySelectedDecoderFpsCap(Int(selectedDecoderMaxFps))

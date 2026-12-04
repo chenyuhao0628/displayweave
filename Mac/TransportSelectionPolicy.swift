@@ -74,17 +74,6 @@ enum ReconnectHandshakePolicy {
     }
 }
 
-enum ReconnectPeerReadinessEvent: Equatable, Sendable {
-    case socketReady
-    case peerMessage
-}
-
-enum ReconnectPeerReadinessPolicy {
-    static func clearsDisconnectGrace(for event: ReconnectPeerReadinessEvent) -> Bool {
-        event == .peerMessage
-    }
-}
-
 enum DisconnectGracePolicy {
     static let initialConnectGraceSeconds: TimeInterval = 30
 
@@ -93,18 +82,21 @@ enum DisconnectGracePolicy {
         everConnected ? reconnectGraceSeconds : max(reconnectGraceSeconds, initialConnectGraceSeconds)
     }
 
-    static func startedAt(existing: Date?, failureObservedAt: Date) -> Date {
+    // All arguments are monotonic uptime seconds, never wall-clock dates.
+    static func startedAt(existing: TimeInterval?, failureObservedAt: TimeInterval) -> TimeInterval {
         existing ?? failureObservedAt
     }
 
-    static func hasExpired(startedAt: Date, now: Date,
+    static func hasExpired(startedAt: TimeInterval, now: TimeInterval,
                            graceSeconds: TimeInterval) -> Bool {
-        now.timeIntervalSince(startedAt) >= graceSeconds
+        guard startedAt.isFinite, now.isFinite, graceSeconds.isFinite, now >= startedAt else { return true }
+        return now - startedAt >= graceSeconds
     }
 
-    static func remainingSeconds(startedAt: Date, now: Date,
+    static func remainingSeconds(startedAt: TimeInterval, now: TimeInterval,
                                  graceSeconds: TimeInterval) -> Int {
-        Int(ceil(max(0, graceSeconds - now.timeIntervalSince(startedAt))))
+        guard startedAt.isFinite, now.isFinite, graceSeconds.isFinite, now >= startedAt else { return 0 }
+        return Int(min(ceil(max(0, graceSeconds - (now - startedAt))), 86_400))
     }
 }
 

@@ -10,6 +10,7 @@
 - [延迟测量](latency-measurement.zh-CN.md)
 - [Mac 4K 延迟：源码改动与本机证据](mac-4k-latency.zh-CN.md)
 - [快速异常恢复清单](quick-recovery-checklist.zh-CN.md)
+- [连接恢复故障回归](connection-recovery-faults.zh-CN.md)
 - [可靠性与使用体验升级](reliability-experience-upgrade.zh-CN.md)
 - [源码加固检查 — 2026-11-29](source-hardening-2026-11-29.zh-CN.md)
 - [Android USB 与 WiFi Benchmark 规程](usb-vs-wifi-benchmark.zh-CN.md)
