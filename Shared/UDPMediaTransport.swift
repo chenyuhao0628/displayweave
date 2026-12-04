@@ -383,6 +383,7 @@ final class UDPMediaSenderSession: @unchecked Sendable {
     private var _stopped = false
     private var _localPort: UInt16 = 0
     private var pendingFrameSubmissions = 0
+    private var frameBacklog = UDPMediaBacklogPolicy(limit: UDPMediaSenderSession.maxPendingFrames)
     private var pendingAudioSubmissions = 0
     private var pendingCursor: UDPMediaCursorPayload?
     private var cursorSubmissionScheduled = false
@@ -528,24 +529,43 @@ final class UDPMediaSenderSession: @unchecked Sendable {
     }
 
     /// Enqueues an encoded Annex-B frame onto the UDP media plane when ready.
-    /// Returns `false` if the UDP session is not yet ready or has fallen back to TCP.
+    /// Returns `false` unless the frame was accepted; see `submitFrame`.
     func sendFrame(
         annexB: Data,
         isKeyframe: Bool,
         captureTimestampMs: Int64,
         configVersion: Int64
     ) -> Bool {
-        guard isReady else { return false }
+        submitFrame(annexB: annexB, isKeyframe: isKeyframe,
+                    captureTimestampMs: captureTimestampMs, configVersion: configVersion) == .accepted
+    }
+
+    /// A momentary backlog drops the frame and keeps UDP; a backlog sustained
+    /// past `UDPMediaBacklogPolicy.sustainedSeconds` retires UDP to TCP.
+    func submitFrame(
+        annexB: Data,
+        isKeyframe: Bool,
+        captureTimestampMs: Int64,
+        configVersion: Int64
+    ) -> UDPMediaFrameSubmission {
+        guard isReady else { return .unavailable }
         guard !annexB.isEmpty, annexB.count <= UDPMediaFramePacketizer.maxAnnexBBytes else {
             retire(fallbackReason: "udp-frame-size-limit")
-            return false
+            return .unavailable
         }
         stateLock.lock()
-        guard _isReady, !_stopped else { stateLock.unlock(); return false }
-        guard pendingFrameSubmissions < Self.maxPendingFrames else {
+        guard _isReady, !_stopped else { stateLock.unlock(); return .unavailable }
+        switch frameBacklog.evaluate(pending: pendingFrameSubmissions,
+                                     now: ProcessInfo.processInfo.systemUptime) {
+        case .admit:
+            break
+        case .drop:
+            stateLock.unlock()
+            return .dropped
+        case .retire:
             stateLock.unlock()
             retire(fallbackReason: "udp-encode-queue-limit")
-            return false
+            return .unavailable
         }
         pendingFrameSubmissions += 1
         stateLock.unlock()
@@ -564,7 +584,7 @@ final class UDPMediaSenderSession: @unchecked Sendable {
                 configVersion: configVersion
             )
         }
-        return true
+        return .accepted
     }
 
     /// Enqueues a 17-byte cursor position update at top priority with latest-wins coalescing.
@@ -978,6 +998,8 @@ final class UDPMediaReceiverSession: @unchecked Sendable {
     private let stateLock = NSLock()
     private var stopped = false
     private var pendingFrameDeliveries = 0
+    private var frameBacklog = UDPMediaBacklogPolicy(limit: UDPMediaReceiverSession.maxPendingFrameDeliveries)
+    private var awaitingKeyframeAfterDrop = false
     private(set) var localPort: UInt16 = 0
     private var currentRttUs: UInt32 = 10_000
     private var currentDecodeQueueMs: UInt16 = 0
@@ -1102,16 +1124,34 @@ final class UDPMediaReceiverSession: @unchecked Sendable {
     }
 
     /// Reserve before the destination queue can retain a full reassembled frame.
-    /// Sustained decoder stalls close UDP; the sender's silence deadline restores TCP.
+    /// A momentary decoder stall drops frames and asks for a keyframe; predictive
+    /// frames are discarded until that keyframe arrives. Only a backlog that does
+    /// not drain within the sustained window closes UDP, after which the sender's
+    /// silence deadline restores TCP.
     @discardableResult
-    func dispatchFrame(on destination: DispatchQueue, work: @escaping () -> Void) -> Bool {
+    func dispatchFrame(on destination: DispatchQueue, isKeyframe: Bool,
+                       work: @escaping () -> Void) -> Bool {
         stateLock.lock()
         guard !stopped else { stateLock.unlock(); return false }
-        guard pendingFrameDeliveries < Self.maxPendingFrameDeliveries else {
+        switch frameBacklog.evaluate(pending: pendingFrameDeliveries,
+                                     now: ProcessInfo.processInfo.systemUptime) {
+        case .admit:
+            if awaitingKeyframeAfterDrop && !isKeyframe {
+                stateLock.unlock()
+                return false
+            }
+        case .drop:
+            let firstDrop = !awaitingKeyframeAfterDrop
+            awaitingKeyframeAfterDrop = true
+            stateLock.unlock()
+            if firstDrop { onKeyframeNeeded?(generation, "udp-frame-backlog") }
+            return false
+        case .retire:
             stateLock.unlock()
             stop()
             return false
         }
+        awaitingKeyframeAfterDrop = false
         pendingFrameDeliveries += 1
         stateLock.unlock()
         destination.async { [weak self] in
