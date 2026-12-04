@@ -282,6 +282,40 @@ struct UDPRetransmitCache: Sendable {
     }
 }
 
+/// Bounds a media hand-off queue without turning a momentary stall into a
+/// session teardown. A full queue first drops the frame (the caller then
+/// waits for a keyframe); only a backlog that never drains for
+/// `sustainedSeconds` retires the UDP session.
+struct UDPMediaBacklogPolicy: Sendable {
+    enum Decision: Equatable, Sendable { case admit, drop, retire }
+
+    static let sustainedSeconds: TimeInterval = 0.5
+    let limit: Int
+    private(set) var saturatedSince: TimeInterval?
+
+    init(limit: Int) { self.limit = max(1, limit) }
+
+    /// `now` is monotonic uptime seconds.
+    mutating func evaluate(pending: Int, now: TimeInterval) -> Decision {
+        if pending <= 0 { saturatedSince = nil }
+        if pending < limit { return .admit }
+        guard now.isFinite else { return .retire }
+        guard let since = saturatedSince else {
+            saturatedSince = now
+            return .drop
+        }
+        return now - since >= Self.sustainedSeconds ? .retire : .drop
+    }
+}
+
+enum UDPMediaFrameSubmission: Equatable, Sendable {
+    case accepted
+    /// Momentary backlog: frame discarded, UDP stays up; send a keyframe next.
+    case dropped
+    /// UDP is not ready or was retired; TCP owns media again.
+    case unavailable
+}
+
 /// Sender-side helper that fragments a video frame, generates FEC parity shards,
 /// seals every packet with AES-128-GCM, populates the retransmit cache, and
 /// enqueues into the debt pacer.

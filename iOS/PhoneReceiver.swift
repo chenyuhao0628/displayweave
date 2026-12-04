@@ -1535,7 +1535,7 @@ final class PhoneReceiver: ObservableObject {
         session.onFrameReady = { [weak self, weak conn, weak session] gen, frame in
             guard let self else { return }
             let receivedAtUptime = ProcessInfo.processInfo.systemUptime
-            session?.dispatchFrame(on: self.queue) { [weak self, weak conn, weak session] in
+            session?.dispatchFrame(on: self.queue, isKeyframe: frame.isKeyframe) { [weak self, weak conn, weak session] in
                 guard let self, let conn,
                       self.running,
                       self.connection === conn,

@@ -3,6 +3,7 @@ import Foundation
 @main
 enum UDPMediaAdmissionSelfTest {
     static func main() {
+        testBacklogPolicy()
         let modes = CommandLine.arguments.count > 1 ? [CommandLine.arguments[1]] : ["queue", "oversize", "retention", "receiver"]
         for mode in modes {
             if mode == "retention" {
@@ -14,6 +15,20 @@ enum UDPMediaAdmissionSelfTest {
             }
         }
         print("UDP media admission: bounded queued frames, oversized fallback and callback cleanup PASS")
+    }
+
+    private static func testBacklogPolicy() {
+        var policy = UDPMediaBacklogPolicy(limit: 2)
+        precondition(policy.evaluate(pending: 0, now: 10) == .admit)
+        precondition(policy.evaluate(pending: 2, now: 10) == .drop)
+        precondition(policy.evaluate(pending: 2, now: 10.4) == .drop)
+        precondition(policy.evaluate(pending: 1, now: 10.45) == .admit, "partial drain admits but keeps the window")
+        precondition(policy.evaluate(pending: 2, now: 10.5) == .retire, "backlog that never drains retires")
+        var recovered = UDPMediaBacklogPolicy(limit: 2)
+        precondition(recovered.evaluate(pending: 2, now: 10) == .drop)
+        precondition(recovered.evaluate(pending: 0, now: 10.3) == .admit, "a full drain resets the window")
+        precondition(recovered.evaluate(pending: 2, now: 10.6) == .drop)
+        precondition(recovered.evaluate(pending: 2, now: .nan) == .retire)
     }
 
     private static func testReceiverBounds() {
@@ -28,13 +43,35 @@ enum UDPMediaAdmissionSelfTest {
         let destination = DispatchQueue(label: "blocked-frame-delivery")
         destination.suspend()
         var delivered = 0
-        precondition(receiver.dispatchFrame(on: destination) { delivered += 1 })
-        precondition(receiver.dispatchFrame(on: destination) { delivered += 1 })
-        precondition(!receiver.dispatchFrame(on: destination) { delivered += 1 })
-        precondition(!receiver.isActive, "overflow stops feedback so the sender falls back to TCP")
+        var keyframeRequests = 0
+        receiver.onKeyframeNeeded = { _, _ in keyframeRequests += 1 }
+        precondition(receiver.dispatchFrame(on: destination, isKeyframe: true) { delivered += 1 })
+        precondition(receiver.dispatchFrame(on: destination, isKeyframe: false) { delivered += 1 })
+        precondition(!receiver.dispatchFrame(on: destination, isKeyframe: false) { delivered += 1 })
+        precondition(receiver.isActive, "a momentary decoder backlog drops the frame instead of closing UDP")
+        precondition(keyframeRequests == 1, "the first dropped frame asks for one keyframe")
+        precondition(!receiver.dispatchFrame(on: destination, isKeyframe: false) { delivered += 1 })
+        precondition(keyframeRequests == 1, "repeated drops while waiting do not storm keyframe requests")
         destination.resume()
         destination.sync {}
-        precondition(delivered == 0, "retired pending frames cannot reach the decoder")
+        precondition(delivered == 2)
+        precondition(!receiver.dispatchFrame(on: destination, isKeyframe: false) { delivered += 1 },
+                     "predictive frames after a drop wait for the requested keyframe")
+        precondition(receiver.dispatchFrame(on: destination, isKeyframe: true) { delivered += 1 })
+        precondition(receiver.dispatchFrame(on: destination, isKeyframe: false) { delivered += 1 })
+        destination.sync {}
+        precondition(delivered == 4, "the keyframe restores normal delivery")
+
+        destination.suspend()
+        precondition(receiver.dispatchFrame(on: destination, isKeyframe: true) { delivered += 1 })
+        precondition(receiver.dispatchFrame(on: destination, isKeyframe: false) { delivered += 1 })
+        precondition(!receiver.dispatchFrame(on: destination, isKeyframe: false) { delivered += 1 })
+        Thread.sleep(forTimeInterval: UDPMediaBacklogPolicy.sustainedSeconds + 0.1)
+        precondition(!receiver.dispatchFrame(on: destination, isKeyframe: false) { delivered += 1 })
+        precondition(!receiver.isActive, "a sustained backlog stops feedback so the sender falls back to TCP")
+        destination.resume()
+        destination.sync {}
+        precondition(delivered == 4, "retired pending frames cannot reach the decoder")
         receiver.queue.sync {}
     }
 
@@ -65,16 +102,25 @@ enum UDPMediaAdmissionSelfTest {
             // Block expensive packetization deterministically. Admission must be bounded
             // before DispatchQueue retains the frame, independently of the packet pacer.
             sender.queue.suspend()
-            var accepted = 0
+            var accepted = 0, dropped = 0
             for _ in 0..<100 {
-                if sender.sendFrame(annexB: Data(repeating: 1, count: 4096), isKeyframe: true,
-                    captureTimestampMs: 1, configVersion: 1) { accepted += 1 }
+                switch sender.submitFrame(annexB: Data(repeating: 1, count: 4096), isKeyframe: true,
+                    captureTimestampMs: 1, configVersion: 1) {
+                case .accepted: accepted += 1
+                case .dropped: dropped += 1
+                case .unavailable: break
+                }
             }
-            sender.stop()
+            precondition(accepted <= 2, "unprocessed frame closures must have a two-frame ceiling")
+            precondition(dropped == 100 - accepted, "a momentary backlog drops frames")
+            precondition(sender.isReady && fallbackCount == 0, "a momentary backlog keeps UDP")
+            Thread.sleep(forTimeInterval: UDPMediaBacklogPolicy.sustainedSeconds + 0.1)
+            precondition(sender.submitFrame(annexB: Data(repeating: 1, count: 4096), isKeyframe: true,
+                captureTimestampMs: 1, configVersion: 1) == .unavailable)
+            precondition(!sender.isReady, "a sustained backlog retires UDP")
             sender.queue.resume()
             sender.queue.sync {}
-            precondition(accepted <= 2, "unprocessed frame closures must have a two-frame ceiling")
-            precondition(fallbackCount == 1, "queue overflow emits one fallback despite repeated submissions")
+            precondition(fallbackCount == 1, "sustained overflow emits one serialized fallback")
         }
     }
 
