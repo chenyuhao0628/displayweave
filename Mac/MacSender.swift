@@ -1650,11 +1650,10 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
             invalidateConnection()
             helloContinuation?.resume(throwing: CancellationError())
             helloContinuation = nil
-            if !disconnectCallbackPending {
-                disconnectCallbackPending = true
-                Log.info("device gone for >\(Int(grace))s — ending session")
-                Task { @MainActor [weak self] in self?.onDisconnected?(.connectionLost) }
-            }
+            // The entry guard already excludes a pending callback.
+            disconnectCallbackPending = true
+            Log.info("device gone for >\(Int(grace))s — ending session")
+            Task { @MainActor [weak self] in self?.onDisconnected?(.connectionLost) }
             return
         }
         guard reconnectWorkItem == nil else {
