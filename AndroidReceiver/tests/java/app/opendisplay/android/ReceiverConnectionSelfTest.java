@@ -143,9 +143,89 @@ public final class ReceiverConnectionSelfTest {
                 "new work must schedule after an empty recovery teardown");
 
         testConcurrentUdpMediaLifecycleTeardown();
+        testUdpConfigReuseAndFrameBudget();
         testGradleDisablesEncryptedDependenciesInfo();
 
         System.out.println("ReceiverConnectionSelfTest PASS");
+    }
+
+    private static void testUdpConfigReuseAndFrameBudget() {
+        OpenDisplayServer.UdpMediaLifecycleSlot slot = new OpenDisplayServer.UdpMediaLifecycleSlot();
+        slot.markStarted();
+        byte[] secret = new byte[32];
+        String prefix = "{\"type\":\"udpMediaConfig\",\"version\":1,\"sessionEpoch\":42,\"udpPort\":9,\"rootSecret\":\"";
+        UdpMediaProtocol.ConfigMessage first = UdpMediaProtocol.ConfigMessage.parseJson(
+                prefix + Base64.getEncoder().encodeToString(secret) + "\"}");
+        secret[0] = 1;
+        UdpMediaProtocol.ConfigMessage rekey = UdpMediaProtocol.ConfigMessage.parseJson(
+                prefix + Base64.getEncoder().encodeToString(secret) + "\"}");
+        UdpMediaReceiverSession.Listener listener = new UdpMediaReceiverSession.Listener() {
+            @Override public void onFrameReady(long generation, long epoch, UdpMediaProtocol.FrameEnvelope frame) {}
+            @Override public void onKeyframeNeeded(long generation, long epoch, String reason) {}
+        };
+        try {
+            UdpMediaReceiverSession original = slot.configure(1, first, "127.0.0.1", listener, () -> true);
+            require(original != null, "first UDP config opens a session");
+            require(slot.configure(1, first, "127.0.0.1", listener, () -> true) == original,
+                    "duplicate config preserves socket, cipher counters and replay state");
+            int[] cursors = {0};
+            CursorPositionUpdate staleCursor = new CursorPositionUpdate(.5, .5, true,
+                    () -> slot.matchesConfiguration(1, first));
+            UdpMediaReceiverSession replacement = slot.configure(1, rekey, "127.0.0.1", listener, () -> true);
+            require(replacement != original && !original.isActive(), "same-epoch rekey retires old media");
+            require(!slot.matchesConfiguration(1, first) && slot.matchesConfiguration(1, rekey),
+                    "stale media key cannot mutate the replacement");
+            staleCursor.applyIfCurrent((x, y, visible) -> cursors[0]++);
+            require(cursors[0] == 0, "a cursor already queued on UI cannot outlive its UDP keys");
+            CursorPositionUpdate currentCursor = new CursorPositionUpdate(.7, .5, true,
+                    () -> slot.matchesConfiguration(1, rekey));
+            currentCursor.applyIfCurrent((x, y, visible) -> cursors[0]++);
+            require(cursors[0] == 1, "the replacement cursor remains deliverable");
+            List<Runnable> queued = new ArrayList<>();
+            int[] delivered = {0};
+            OpenDisplayServer.UdpMediaLifecycleSlot.FrameDispatch dispatched =
+                    OpenDisplayServer.UdpMediaLifecycleSlot.FrameDispatch.DISPATCHED;
+            long t0 = 1_000_000_000L;
+            require(slot.dispatchFrame(queued::add, 1, rekey, true, t0, () -> delivered[0]++) == dispatched,
+                    "first frame admitted");
+            require(slot.dispatchFrame(queued::add, 1, rekey, false, t0, () -> delivered[0]++) == dispatched,
+                    "second frame admitted");
+            require(slot.dispatchFrame(queued::add, 1, rekey, false, t0 + 1_000_000L, () -> delivered[0]++)
+                            == OpenDisplayServer.UdpMediaLifecycleSlot.FrameDispatch.DROPPED_NEEDS_KEYFRAME,
+                    "momentary overflow drops before enqueue and asks for one keyframe");
+            require(slot.dispatchFrame(queued::add, 1, rekey, false, t0 + 2_000_000L, () -> delivered[0]++)
+                            == OpenDisplayServer.UdpMediaLifecycleSlot.FrameDispatch.DROPPED,
+                    "repeated drops do not storm keyframe requests");
+            require(queued.size() == 2 && replacement.isActive(), "a momentary decoder backlog keeps UDP");
+            for (Runnable work : queued) work.run();
+            queued.clear();
+            require(delivered[0] == 2, "admitted frames reach the decoder");
+            require(slot.dispatchFrame(queued::add, 1, rekey, false, t0 + 3_000_000L, () -> delivered[0]++)
+                            == OpenDisplayServer.UdpMediaLifecycleSlot.FrameDispatch.DROPPED,
+                    "predictive frames after a drop wait for the keyframe");
+            require(slot.dispatchFrame(queued::add, 1, rekey, true, t0 + 4_000_000L, () -> delivered[0]++) == dispatched,
+                    "the keyframe restores delivery");
+            require(slot.dispatchFrame(queued::add, 1, rekey, false, t0 + 5_000_000L, () -> delivered[0]++) == dispatched,
+                    "predictive frames follow the keyframe");
+            require(slot.dispatchFrame(queued::add, 1, rekey, false, t0 + 6_000_000L, () -> delivered[0]++)
+                            == OpenDisplayServer.UdpMediaLifecycleSlot.FrameDispatch.DROPPED_NEEDS_KEYFRAME,
+                    "a new backlog starts a fresh window");
+            long sustained = t0 + 6_000_000L + UdpMediaBacklogPolicy.SUSTAINED_NS;
+            require(slot.dispatchFrame(queued::add, 1, rekey, true, sustained, () -> delivered[0]++)
+                            == OpenDisplayServer.UdpMediaLifecycleSlot.FrameDispatch.CLOSED,
+                    "a backlog that never drains retires UDP");
+            require(queued.size() == 2 && !replacement.isActive(), "sustained decoder backlog closes UDP");
+            currentCursor.applyIfCurrent((x, y, visible) -> cursors[0]++);
+            require(cursors[0] == 1, "overflow retirement invalidates pending cursor delivery too");
+            for (Runnable work : queued) work.run();
+            require(delivered[0] == 2, "retired queued frames cannot reach decoder");
+            require(slot.configure(1, rekey, "127.0.0.1", listener, () -> true) == null,
+                    "closed session cannot restart with reused key material and nonce counters");
+        } catch (java.io.IOException error) {
+            throw new AssertionError(error);
+        } finally {
+            slot.markStoppedAndClose();
+        }
     }
 
     private static void testConcurrentUdpMediaLifecycleTeardown() {

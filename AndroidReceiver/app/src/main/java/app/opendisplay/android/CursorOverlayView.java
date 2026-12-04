@@ -19,27 +19,22 @@ public final class CursorOverlayView extends View {
     private double anchorY;
     private boolean visible;
     private final Object pendingLock = new Object();
-    private double pendingX, pendingY;
-    private boolean pendingVisible;
+    private CursorPositionUpdate pendingPosition;
     private boolean updateScheduled;
     private final Runnable applyLatestPosition = () -> {
-        double nextX, nextY;
-        boolean nextVisible;
+        CursorPositionUpdate next;
         synchronized (pendingLock) {
-            nextX = pendingX;
-            nextY = pendingY;
-            nextVisible = pendingVisible;
+            next = pendingPosition;
+            pendingPosition = null;
             updateScheduled = false;
         }
-        moveCursor(nextX, nextY, nextVisible);
+        if (next != null) next.applyIfCurrent(this::moveCursor);
     };
 
     /** Called from the transport thread; retain one latest update per UI frame. */
-    public void offerCursor(double x, double y, boolean visible) {
+    public void offerCursor(CursorPositionUpdate position) {
         synchronized (pendingLock) {
-            pendingX = x;
-            pendingY = y;
-            pendingVisible = visible;
+            pendingPosition = position;
             if (updateScheduled) return;
             updateScheduled = true;
             postOnAnimation(applyLatestPosition);
@@ -50,7 +45,7 @@ public final class CursorOverlayView extends View {
         synchronized (pendingLock) {
             removeCallbacks(applyLatestPosition);
             updateScheduled = false;
-            pendingVisible = false;
+            pendingPosition = null;
         }
     }
 

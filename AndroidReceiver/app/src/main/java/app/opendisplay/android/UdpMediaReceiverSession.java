@@ -38,6 +38,7 @@ public final class UdpMediaReceiverSession implements AutoCloseable {
 
     public final long generation;
     public final long sessionEpoch;
+    private final byte[] rootSecret;
     private final UdpMediaProtocol.CryptoSession crypto;
     private final UdpMediaProtocol.Reassembler reassembler = new UdpMediaProtocol.Reassembler();
     private final UdpMediaProtocol.JitterBuffer jitterBuffer = new UdpMediaProtocol.JitterBuffer();
@@ -65,6 +66,7 @@ public final class UdpMediaReceiverSession implements AutoCloseable {
             Listener listener) {
         this.generation = generation;
         this.sessionEpoch = config.sessionEpoch;
+        this.rootSecret = config.rootSecret.clone();
         UdpMediaProtocol.KeyMaterial keyMaterial =
                 UdpMediaProtocol.KeyMaterial.derive(config.rootSecret, config.sessionEpoch);
         this.crypto = new UdpMediaProtocol.CryptoSession(keyMaterial);
@@ -117,6 +119,16 @@ public final class UdpMediaReceiverSession implements AutoCloseable {
 
     public int localPort() {
         return localPort;
+    }
+
+    boolean matchesConfiguration(long generation, UdpMediaProtocol.ConfigMessage config) {
+        return this.generation == generation && config != null
+                && sessionEpoch == config.sessionEpoch
+                && java.security.MessageDigest.isEqual(rootSecret, config.rootSecret);
+    }
+
+    boolean isActive() {
+        return running && !socket.isClosed();
     }
 
     public void updateTelemetry(double rttMs, int decodeQueueMs, int renderFps) {

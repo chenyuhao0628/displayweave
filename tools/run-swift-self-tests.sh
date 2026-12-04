@@ -9,11 +9,14 @@ trap 'rm -rf "$temporary"' EXIT
 cache="$temporary/module-cache"
 mkdir -p "$cache"
 
+tests_run=0
+
 run_test() {
   local name="$1"
   shift
   swiftc -module-cache-path "$cache" "$@" -o "$temporary/$name"
   "$temporary/$name"
+  tests_run=$((tests_run + 1))
 }
 
 settings=(
@@ -73,6 +76,8 @@ run_test UDPDelayGradientBWESelfTest \
   MacTests/UDPDelayGradientBWESelfTest.swift
 run_test UDPMediaTransportSelfTest \
   "${udp_media[@]}" MacTests/UDPMediaTransportSelfTest.swift
+run_test UDPMediaAdmissionSelfTest \
+  "${udp_media[@]}" MacTests/UDPMediaAdmissionSelfTest.swift
 run_test DeviceCapabilitiesSelfTest \
   Mac/FrameSizePolicy.swift Mac/DeviceCapabilities.swift Mac/Receiver/ReceiverWireProtocol.swift \
   MacTests/DeviceCapabilitiesSelfTest.swift
@@ -262,7 +267,9 @@ run_test AudioVisualFidelitySelfTest \
 python3 tools/test-capture-configuration.py
 python3 tools/test-encoder-load-integration.py
 python3 tools/test-ios-video-admission.py
+python3 tools/test-ios-media-lifecycle.py
+python3 tools/test-mac-media-lifecycle.py
 python3 tools/test-desktop-match-update.py
 python3 tools/test-collect-mac-display-evidence.py
 
-echo "Swift standalone self-tests PASS (68 suites + capture/load/admission/desktop-update/collector fixtures)"
+echo "Swift standalone self-tests PASS ($tests_run suites + capture/load/admission/desktop-update/collector/media-lifecycle fixtures)"

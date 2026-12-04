@@ -345,10 +345,10 @@ public final class MainActivity extends Activity implements OpenDisplayServer.Li
     }
 
     @Override
-    public void onCursor(OpenDisplayServer source, double x, double y, boolean visible) {
+    public void onCursor(OpenDisplayServer source, CursorPositionUpdate position) {
         CursorOverlayView overlay = cursorOverlay;
         if (server != source || overlay == null) return;
-        overlay.offerCursor(x, y, visible);
+        overlay.offerCursor(position);
     }
 
     @Override

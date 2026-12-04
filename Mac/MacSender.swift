@@ -173,6 +173,11 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
     private var reconnectGeneration: UInt64 = 0
     private var reconnectWorkItem: DispatchWorkItem?
 
+    // Sender-queue state: set when UDP discards an encoded frame (cleared by the
+    // next IDR), and the UDP session that last accepted video.
+    private var awaitingKeyframeAfterMediaDrop = false
+    private weak var udpVideoCarrier: UDPMediaSenderSession?
+
     // Liveness: both sides ping every 2s; if nothing arrives for 5s the link
     // is half-open (e.g. usbmuxd accepted but the device is gone) — reconnect.
     private var lastReceived = Date()
@@ -3119,16 +3124,49 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
             isKeyframe: isKeyframe,
             latencyMs: Date().timeIntervalSince(encodeStart) * 1000)
         staticFrameGate.markFrameEncoded()
-        if case .tcp = transport,
-           let udp = udpMediaSession,
-           udp.isReady,
-           udp.sendFrame(
-               annexB: data,
-               isKeyframe: isKeyframe,
-               captureTimestampMs: capturedAtMs,
-               configVersion: protocolFrameIdentity?.configVersion ?? max(protocolIdentity.configVersion, 1)
-           ) {
-            return
+        // After a frame was discarded on UDP, predictive frames reference data the
+        // receiver never got. Drop them on every path until the requested IDR.
+        if awaitingKeyframeAfterMediaDrop {
+            guard isKeyframe else { return }
+            awaitingKeyframeAfterMediaDrop = false
+        }
+        if case .tcp = transport, let udp = udpMediaSession {
+            let submission: UDPMediaFrameSubmission? // nil: UDP never carried video
+            if udp.isReady {
+                submission = udp.submitFrame(
+                    annexB: data,
+                    isKeyframe: isKeyframe,
+                    captureTimestampMs: capturedAtMs,
+                    configVersion: protocolFrameIdentity?.configVersion ?? max(protocolIdentity.configVersion, 1)
+                )
+            } else if udpVideoCarrier === udp {
+                // Retired asynchronously (e.g. feedback timeout) before the
+                // fallback callback ran: same recovery as a rejected submission.
+                submission = .unavailable
+            } else {
+                submission = nil
+            }
+            switch submission {
+            case .accepted?:
+                udpVideoCarrier = udp
+                return
+            case .dropped?:
+                // Momentary UDP backlog: keep UDP and recover with a fresh IDR.
+                awaitingKeyframeAfterMediaDrop = true
+                requestKeyframe(.encodedFrameDiscarded)
+                return
+            case nil:
+                break
+            case .unavailable?:
+                // UDP was retired; queued UDP work may be gone. A keyframe can
+                // continue on TCP now, predictive frames wait for the next IDR.
+                udpVideoCarrier = nil
+                requestKeyframe(.encodedFrameDiscarded)
+                guard isKeyframe else {
+                    awaitingKeyframeAfterMediaDrop = true
+                    return
+                }
+            }
         }
         sendFramed(framed)
     }
@@ -3724,34 +3762,37 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
         ) else { return }
 
         let localPort = session.localPort
-        session.onReady = { [weak self] gen, sessionEpoch in
+        session.onReady = { [weak self, weak session] gen, sessionEpoch in
             guard let self else { return }
-            self.queue.async { [weak self] in
+            self.queue.async { [weak self, weak session] in
                 guard let self, !self.stopped,
                       self.wireConnectionGeneration == gen,
-                      self.protocolIdentity.sessionEpoch == sessionEpoch else { return }
+                      self.protocolIdentity.sessionEpoch == sessionEpoch,
+                      let session, self.udpMediaSession === session else { return }
                 Log.info("UDP-MEDIA-READY sessionEpoch=\(sessionEpoch) localPort=\(localPort)")
                 self.refreshUDPFastPlaneSinksOnQueue()
                 self.requestKeyframe(.streamReconfigure)
                 self.replayStaticKeyframeImmediatelyIfNeeded()
             }
         }
-        session.onKeyframeRequested = { [weak self] gen, sessionEpoch in
+        session.onKeyframeRequested = { [weak self, weak session] gen, sessionEpoch in
             guard let self else { return }
-            self.queue.async { [weak self] in
+            self.queue.async { [weak self, weak session] in
                 guard let self, !self.stopped,
                       self.wireConnectionGeneration == gen,
-                      self.protocolIdentity.sessionEpoch == sessionEpoch else { return }
+                      self.protocolIdentity.sessionEpoch == sessionEpoch,
+                      let session, self.udpMediaSession === session else { return }
                 self.requestKeyframe(.receiverKeyframeRequest)
                 self.replayStaticKeyframeImmediatelyIfNeeded()
             }
         }
-        session.onBandwidthDecision = { [weak self] gen, sessionEpoch, udpDecision, effectiveEncoderBps in
+        session.onBandwidthDecision = { [weak self, weak session] gen, sessionEpoch, udpDecision, effectiveEncoderBps in
             guard let self else { return }
-            self.queue.async { [weak self] in
+            self.queue.async { [weak self, weak session] in
                 guard let self, !self.stopped,
                       self.wireConnectionGeneration == gen,
                       self.protocolIdentity.sessionEpoch == sessionEpoch,
+                      let session, self.udpMediaSession === session,
                       self.settings.bitrateMode == .auto else { return }
                 let decision = AdaptiveBitrateDecision(
                     previousBitrate: udpDecision.previousBitrate,
@@ -3764,12 +3805,13 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
                 self.applyAdaptiveDecision(decision, updateUDPPacer: false)
             }
         }
-        session.onFallbackToTCP = { [weak self] gen, sessionEpoch, reason in
+        session.onFallbackToTCP = { [weak self, weak session] gen, sessionEpoch, reason in
             guard let self else { return }
-            self.queue.async { [weak self] in
+            self.queue.async { [weak self, weak session] in
                 guard let self, !self.stopped,
                       self.wireConnectionGeneration == gen,
-                      self.protocolIdentity.sessionEpoch == sessionEpoch else { return }
+                      self.protocolIdentity.sessionEpoch == sessionEpoch,
+                      let session, self.udpMediaSession === session else { return }
                 Log.info("UDP-MEDIA-FALLBACK sessionEpoch=\(sessionEpoch) reason=\(reason); resuming TCP media framing")
                 self.udpMediaSession?.stop()
                 self.udpMediaSession = nil
@@ -3780,10 +3822,11 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
                 self.replayStaticKeyframeImmediatelyIfNeeded()
             }
         }
-        session.onBytesSent = { [weak self] bytes, completedFrame in
+        session.onBytesSent = { [weak self, weak session] bytes, completedFrame in
             guard let self else { return }
-            self.queue.async { [weak self] in
-                guard let self, !self.stopped, self.wireConnectionGeneration == wireGen else { return }
+            self.queue.async { [weak self, weak session] in
+                guard let self, !self.stopped, self.wireConnectionGeneration == wireGen,
+                      let session, self.udpMediaSession === session else { return }
                 self.recordSentMedia(bytes: bytes, frames: completedFrame ? 1 : 0)
             }
         }

@@ -65,8 +65,8 @@ def main():
         # sources and release APKs have no test activity or listener tracing.
         activity_source = project / "app/src/main/java/app/opendisplay/android/MainActivity.java"
         activity_source.write_text(activity_source.read_text().replace(
-            "public void onStatus(String status) {",
-            'public void onStatus(String status) { android.util.Log.i("DisplayWeave", "Fixture listener status: " + status);'
+            "public void onStatus(OpenDisplayServer source, String status) {",
+            'public void onStatus(OpenDisplayServer source, String status) { android.util.Log.i("DisplayWeave", "Fixture listener status: " + status);'
         ).replace(
             "private boolean startServerIfReady() {",
             'private boolean startServerIfReady() { android.util.Log.i("DisplayWeave", "Fixture start: legacy=" + AndroidSecuritySettings.legacyEnabled(this) + " surface=" + (activeSurface != null) + " server=" + (server != null));'
@@ -77,11 +77,15 @@ def main():
         # Deliver a retired server's connection callback after replacement on the
         # real Activity UI queue. This deterministically exercises the ownership
         # guard, independently of the timing of the socket probes below.
-        activity_source.write_text(activity_source.read_text().replace(
-            "server.stop();\n        server = null;",
-            '''OpenDisplayServer retired = server;
-        server.stop();
-        server = null;
+        activity_text = activity_source.read_text()
+        retirement_anchor = "        activeServer.stop();\n        updateKeepAliveService(false);"
+        if activity_text.count(retirement_anchor) != 1:
+            raise RuntimeError("MainActivity.stopServer changed; review the stale-callback fixture anchor")
+        activity_source.write_text(activity_text.replace(
+            retirement_anchor,
+            '''        activeServer.stop();
+        updateKeepAliveService(false);
+        OpenDisplayServer retired = activeServer;
         uiHandler.post(() -> {
             if (server == null || server == retired) return;
             try {

@@ -361,6 +361,8 @@ final class NonBlockingUDPSocket: @unchecked Sendable {
 final class UDPMediaSenderSession: @unchecked Sendable {
     static let feedbackSilenceTimeoutSeconds: TimeInterval = 2.5
     static let pacerTickInterval: DispatchTimeInterval = .milliseconds(1)
+    static let maxPendingFrames = 2
+    static let maxPendingAudioPackets = 16
 
     let sessionEpoch: Int64
     let wireGeneration: UInt64
@@ -380,6 +382,11 @@ final class UDPMediaSenderSession: @unchecked Sendable {
     private var _isReady = false
     private var _stopped = false
     private var _localPort: UInt16 = 0
+    private var pendingFrameSubmissions = 0
+    private var frameBacklog = UDPMediaBacklogPolicy(limit: UDPMediaSenderSession.maxPendingFrames)
+    private var pendingAudioSubmissions = 0
+    private var pendingCursor: UDPMediaCursorPayload?
+    private var cursorSubmissionScheduled = false
     private var lastReceiverActivityUptime: TimeInterval = 0
     private var lastFrameSentUptime: TimeInterval = 0
     private var nextFrameId: UInt32 = 1
@@ -522,16 +529,54 @@ final class UDPMediaSenderSession: @unchecked Sendable {
     }
 
     /// Enqueues an encoded Annex-B frame onto the UDP media plane when ready.
-    /// Returns `false` if the UDP session is not yet ready or has fallen back to TCP.
+    /// Returns `false` unless the frame was accepted; see `submitFrame`.
     func sendFrame(
         annexB: Data,
         isKeyframe: Bool,
         captureTimestampMs: Int64,
         configVersion: Int64
     ) -> Bool {
-        guard isReady else { return false }
+        submitFrame(annexB: annexB, isKeyframe: isKeyframe,
+                    captureTimestampMs: captureTimestampMs, configVersion: configVersion) == .accepted
+    }
+
+    /// A momentary backlog drops the frame and keeps UDP; a backlog sustained
+    /// past `UDPMediaBacklogPolicy.sustainedSeconds` retires UDP to TCP.
+    func submitFrame(
+        annexB: Data,
+        isKeyframe: Bool,
+        captureTimestampMs: Int64,
+        configVersion: Int64
+    ) -> UDPMediaFrameSubmission {
+        guard isReady else { return .unavailable }
+        guard !annexB.isEmpty, annexB.count <= UDPMediaFramePacketizer.maxAnnexBBytes else {
+            retire(fallbackReason: "udp-frame-size-limit")
+            return .unavailable
+        }
+        stateLock.lock()
+        guard _isReady, !_stopped else { stateLock.unlock(); return .unavailable }
+        switch frameBacklog.evaluate(pending: pendingFrameSubmissions,
+                                     now: ProcessInfo.processInfo.systemUptime) {
+        case .admit:
+            break
+        case .drop:
+            stateLock.unlock()
+            return .dropped
+        case .retire:
+            stateLock.unlock()
+            retire(fallbackReason: "udp-encode-queue-limit")
+            return .unavailable
+        }
+        pendingFrameSubmissions += 1
+        stateLock.unlock()
         queue.async { [weak self] in
-            guard let self, !self.isStoppedInternal, self.peerAddress != nil else { return }
+            guard let self else { return }
+            defer {
+                self.stateLock.lock()
+                self.pendingFrameSubmissions -= 1
+                self.stateLock.unlock()
+            }
+            guard !self.isStoppedInternal, self.peerAddress != nil else { return }
             self.enqueueFrameOnQueue(
                 annexB: annexB,
                 isKeyframe: isKeyframe,
@@ -539,16 +584,29 @@ final class UDPMediaSenderSession: @unchecked Sendable {
                 configVersion: configVersion
             )
         }
-        return true
+        return .accepted
     }
 
     /// Enqueues a 17-byte cursor position update at top priority with latest-wins coalescing.
     @discardableResult
     func sendCursor(_ payload: UDPMediaCursorPayload) -> Bool {
-        guard isReady, payload.isValid else { return false }
+        guard payload.isValid else { return false }
+        stateLock.lock()
+        guard _isReady, !_stopped else { stateLock.unlock(); return false }
+        pendingCursor = payload
+        guard !cursorSubmissionScheduled else { stateLock.unlock(); return true }
+        cursorSubmissionScheduled = true
+        stateLock.unlock()
         queue.async { [weak self] in
-            guard let self, !self.isStoppedInternal, self.peerAddress != nil else { return }
-            self.enqueueCursorOnQueue(payload)
+            guard let self else { return }
+            self.stateLock.lock()
+            let latest = self.pendingCursor
+            self.pendingCursor = nil
+            self.cursorSubmissionScheduled = false
+            let active = !self._stopped
+            self.stateLock.unlock()
+            guard active, self.peerAddress != nil, let latest else { return }
+            self.enqueueCursorOnQueue(latest)
         }
         return true
     }
@@ -556,27 +614,56 @@ final class UDPMediaSenderSession: @unchecked Sendable {
     /// Enqueues a PCM audio packet (`<= 1152` bytes S16LE) at high priority on the UDP media plane.
     @discardableResult
     func sendAudio(_ payload: UDPMediaAudioPayload) -> Bool {
-        guard isReady, payload.isValid else { return false }
+        guard payload.isValid else { return false }
+        stateLock.lock()
+        guard _isReady, !_stopped else { stateLock.unlock(); return false }
+        // Audio drops under pressure; do not duplicate it onto TCP while UDP owns media.
+        guard pendingAudioSubmissions < Self.maxPendingAudioPackets else { stateLock.unlock(); return true }
+        pendingAudioSubmissions += 1
+        stateLock.unlock()
         queue.async { [weak self] in
-            guard let self, !self.isStoppedInternal, self.peerAddress != nil else { return }
+            guard let self else { return }
+            defer {
+                self.stateLock.lock()
+                self.pendingAudioSubmissions -= 1
+                self.stateLock.unlock()
+            }
+            guard !self.isStoppedInternal, self.peerAddress != nil else { return }
             self.enqueueAudioOnQueue(payload)
         }
         return true
     }
 
     func stop() {
+        retire(fallbackReason: nil)
+    }
+
+    private func retire(fallbackReason: String?) {
         stateLock.lock()
         let alreadyStopped = _stopped
         _stopped = true
         _isReady = false
+        pendingCursor = nil
         stateLock.unlock()
         guard !alreadyStopped else { return }
         queue.async { [weak self] in
             guard let self else { return }
+            let fallback = self.onFallbackToTCP
             self.pacerTimer?.cancel()
             self.pacerTimer = nil
             self.socket?.close()
             self.socket = nil
+            self.pacer = UDPDebtPacer(targetBitrateBps: 1_000_000)
+            self.rtxCache = UDPRetransmitCache()
+            self.onReady = nil
+            self.onBandwidthDecision = nil
+            self.onKeyframeRequested = nil
+            self.onFallbackToTCP = nil
+            self.onBytesSent = nil
+            self.socketSendOverride = nil
+            if let fallbackReason {
+                fallback?(self.wireGeneration, self.sessionEpoch, fallbackReason)
+            }
         }
     }
 
@@ -760,10 +847,7 @@ final class UDPMediaSenderSession: @unchecked Sendable {
            lastReceiverActivityUptime > 0,
            now - lastFrameSentUptime < 0.5,
            now - lastReceiverActivityUptime > Self.feedbackSilenceTimeoutSeconds {
-            stateLock.lock()
-            _isReady = false
-            stateLock.unlock()
-            onFallbackToTCP?(wireGeneration, sessionEpoch, "udp-feedback-timeout")
+            retire(fallbackReason: "udp-feedback-timeout")
             return
         }
         flushPacerBurstOnQueue(nowUptime: now)
@@ -895,12 +979,14 @@ final class UDPMediaSenderSession: @unchecked Sendable {
 /// cursor/audio delivery, and 30ms BWE feedback.
 final class UDPMediaReceiverSession: @unchecked Sendable {
     static let maintenanceInterval: DispatchTimeInterval = .milliseconds(5)
+    static let maxPendingFrameDeliveries = 2
     static let maxInitialProbes = 6
     static let probeRetryIntervalNs: UInt64 = 150_000_000
 
     let sessionEpoch: Int64
     let generation: UInt64
     let queue: DispatchQueue
+    private let rootSecret: Data
 
     private var crypto: UDPMediaCryptoSession
     private var reassembler = UDPMediaReassembler()
@@ -909,7 +995,11 @@ final class UDPMediaReceiverSession: @unchecked Sendable {
     private var socket: NonBlockingUDPSocket?
     private var timer: DispatchSourceTimer?
     private var senderAddress: sockaddr_storage?
+    private let stateLock = NSLock()
     private var stopped = false
+    private var pendingFrameDeliveries = 0
+    private var frameBacklog = UDPMediaBacklogPolicy(limit: UDPMediaReceiverSession.maxPendingFrameDeliveries)
+    private var awaitingKeyframeAfterDrop = false
     private(set) var localPort: UInt16 = 0
     private var currentRttUs: UInt32 = 10_000
     private var currentDecodeQueueMs: UInt16 = 0
@@ -923,6 +1013,12 @@ final class UDPMediaReceiverSession: @unchecked Sendable {
     var onKeyframeNeeded: ((UInt64, String) -> Void)?
     var onCursor: ((UInt64, UDPMediaCursorPayload) -> Void)?
     var onAudio: ((UInt64, UDPMediaAudioPayload) -> Void)?
+
+    var isActive: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return !stopped
+    }
 
     init?(
         config: UDPMediaConfigMessage,
@@ -939,6 +1035,7 @@ final class UDPMediaReceiverSession: @unchecked Sendable {
         }
         self.sessionEpoch = config.sessionEpoch
         self.generation = generation
+        self.rootSecret = secret
         self.queue = DispatchQueue(label: "app.displayweave.udp.receiver.\(config.sessionEpoch)", qos: .userInteractive)
         self.crypto = UDPMediaCryptoSession(keyMaterial: keyMaterial)
 
@@ -977,7 +1074,7 @@ final class UDPMediaReceiverSession: @unchecked Sendable {
         maintenanceTimer.resume()
 
         queue.async { [weak self] in
-            guard let self, !self.stopped else { return }
+            guard let self, self.isActive else { return }
             let nowNs = Self.nowMonoNs()
             if self.sendProbeOnQueue(isAck: false) {
                 self.initialProbesSent = 1
@@ -993,9 +1090,9 @@ final class UDPMediaReceiverSession: @unchecked Sendable {
 
     func updateReceiverTelemetry(rttMs: Double, decodeQueueMs: Int, renderFps: Int) {
         queue.async { [weak self] in
-            guard let self, !self.stopped else { return }
+            guard let self, self.isActive else { return }
             if rttMs.isFinite && rttMs > 0 {
-                self.currentRttUs = UInt32(min(500_000, max(1_000, Int(rttMs * 1_000))))
+                self.currentRttUs = UInt32(min(500_000.0, max(1_000.0, rttMs * 1_000)))
             }
             self.currentDecodeQueueMs = UInt16(clamping: max(0, decodeQueueMs))
             self.currentRenderFps = UInt16(clamping: max(0, renderFps))
@@ -1003,15 +1100,71 @@ final class UDPMediaReceiverSession: @unchecked Sendable {
     }
 
     func stop() {
+        stateLock.lock()
+        guard !stopped else { stateLock.unlock(); return }
+        stopped = true
+        stateLock.unlock()
         queue.async { [weak self] in
-            guard let self, !self.stopped else { return }
-            self.stopped = true
+            guard let self else { return }
             self.timer?.cancel()
             self.timer = nil
             self.socket?.close()
             self.socket = nil
             self.jitterBuffer.reset()
+            self.reassembler = UDPMediaReassembler()
+            self.onFrameReady = nil
+            self.onKeyframeNeeded = nil
+            self.onCursor = nil
+            self.onAudio = nil
         }
+    }
+
+    func matchesConfiguration(_ config: UDPMediaConfigMessage) -> Bool {
+        sessionEpoch == config.sessionEpoch && rootSecret == config.rootSecretData
+    }
+
+    /// Reserve before the destination queue can retain a full reassembled frame.
+    /// A momentary decoder stall drops frames and asks for a keyframe; predictive
+    /// frames are discarded until that keyframe arrives. Only a backlog that does
+    /// not drain within the sustained window closes UDP, after which the sender's
+    /// silence deadline restores TCP.
+    @discardableResult
+    func dispatchFrame(on destination: DispatchQueue, isKeyframe: Bool,
+                       work: @escaping () -> Void) -> Bool {
+        stateLock.lock()
+        guard !stopped else { stateLock.unlock(); return false }
+        switch frameBacklog.evaluate(pending: pendingFrameDeliveries,
+                                     now: ProcessInfo.processInfo.systemUptime) {
+        case .admit:
+            if awaitingKeyframeAfterDrop && !isKeyframe {
+                stateLock.unlock()
+                return false
+            }
+        case .drop:
+            let firstDrop = !awaitingKeyframeAfterDrop
+            awaitingKeyframeAfterDrop = true
+            stateLock.unlock()
+            if firstDrop { onKeyframeNeeded?(generation, "udp-frame-backlog") }
+            return false
+        case .retire:
+            stateLock.unlock()
+            stop()
+            return false
+        }
+        awaitingKeyframeAfterDrop = false
+        pendingFrameDeliveries += 1
+        stateLock.unlock()
+        destination.async { [weak self] in
+            guard let self else { return }
+            defer {
+                self.stateLock.lock()
+                self.pendingFrameDeliveries -= 1
+                self.stateLock.unlock()
+            }
+            guard self.isActive else { return }
+            work()
+        }
+        return true
     }
 
     private static func nowMonoNs() -> UInt64 {
@@ -1040,7 +1193,7 @@ final class UDPMediaReceiverSession: @unchecked Sendable {
     }
 
     private func handleIncomingDatagram(_ datagram: Data, from sourceAddr: sockaddr_storage) {
-        guard !stopped else { return }
+        guard isActive else { return }
         guard let packet = try? crypto.open(datagram: datagram, expectedDirection: .senderToReceiver) else {
             return
         }
@@ -1104,7 +1257,7 @@ final class UDPMediaReceiverSession: @unchecked Sendable {
     }
 
     private func runMaintenanceOnQueue() {
-        guard !stopped else { return }
+        guard isActive else { return }
         let monoNs = Self.nowMonoNs()
         if !receivedAnySenderPacket,
            initialProbesSent < Self.maxInitialProbes,

@@ -300,6 +300,27 @@ private final class ReceiverLogProbe: @unchecked Sendable {
                 throw ReceiverTestFailure(message: "streamConfig after ahead-of-order UDP frame did not request kf")
             }.value
             precondition(upgraded.connected, "stale or ahead-of-order UDP configVersion must not disconnect receiver")
+            let replacementUDP = UDPMediaSenderSession(
+                sessionEpoch: 1, wireGeneration: 1, initialBitrate: 30_000_000,
+                bitrateBounds: 12_000_000...100_000_000, peerHost: "127.0.0.1", peerPort: nil)!
+            defer { replacementUDP.stop() }
+            let rekeyPort = try await Task.detached { () -> UInt16 in
+                let config = Data(replacementUDP.makeConfigMessage().jsonString.utf8)
+                try upgPeer.write(ReceiverFrameDecoder.frame(config))
+                for _ in 0..<8 {
+                    let msg = try upgPeer.hello()
+                    if msg["type"] as? String == "udpMediaReady", let p = msg["udpPort"] as? Int { return UInt16(p) }
+                }
+                throw ReceiverTestFailure(message: "missing same-epoch rekey acknowledgement")
+            }.value
+            replacementUDP.configurePeer(host: "127.0.0.1", port: rekeyPort)
+            try await waitFor("same-epoch rekey authenticated") { replacementUDP.isReady }
+            _ = udpSender.sendAudio(UDPMediaAudioPayload(audioSeq: 1000, captureTimestampMs: 110,
+                pcmBytes: Data(repeating: 0x20, count: 960)))
+            _ = replacementUDP.sendAudio(UDPMediaAudioPayload(audioSeq: 12, captureTimestampMs: 111,
+                pcmBytes: Data(repeating: 0x21, count: 960)))
+            try await waitFor("rekey preserves audio sequence continuity") { audioProbe.receivedBytes == 2880 }
+            precondition(audioProbe.stops == stopsBeforeDuplicate, "rekey must preserve the connection's audio player")
             udpSender.stop()
         }
         await withCheckedContinuation { continuation in upgraded.stop { continuation.resume() } }
