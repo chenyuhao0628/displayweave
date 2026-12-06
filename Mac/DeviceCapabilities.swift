@@ -126,9 +126,18 @@ struct PhoneInfo: Decodable {
     func sameDisplayConfiguration(as other: PhoneInfo) -> Bool {
         pixelsWide == other.pixelsWide && pixelsHigh == other.pixelsHigh
             && panel == other.panel
-            && (!usesAppleVideoCapabilities || (scale == other.scale
+            && (usesAppleVideoCapabilities ? (scale == other.scale
                 && supportedCodecs == other.supportedCodecs && videoCaps == other.videoCaps && displayMaxFrameRate == other.displayMaxFrameRate
-                && maxEncodeWide == other.maxEncodeWide && maxEncodeHigh == other.maxEncodeHigh))
+                && maxEncodeWide == other.maxEncodeWide && maxEncodeHigh == other.maxEncodeHigh)
+                // Android re-sends hello when its refresh rate, max FPS or codec
+                // support changes (DisplaySpec.sameDisplayConfiguration), so these
+                // must count as a configuration change here too. Compare the
+                // negotiated (bucketed/normalised) values so jitter that doesn't
+                // change what we would encode doesn't trigger a rebuild.
+                : (negotiatedRefreshRate == other.negotiatedRefreshRate
+                    && negotiatedMaxFps == other.negotiatedMaxFps
+                    && negotiatedSupportedCodecs == other.negotiatedSupportedCodecs
+                    && negotiatedPreferredCodec == other.negotiatedPreferredCodec))
     }
 
     var kind: String { device ?? "设备" }

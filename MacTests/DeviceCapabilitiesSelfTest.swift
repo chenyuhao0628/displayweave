@@ -154,6 +154,39 @@ struct DeviceCapabilitiesSelfTest {
         assertEqual(true, wiredUsbHello.supportsAudioOpusV1, "USB hello advertises audioOpusV1")
         assertEqual(true, wiredUsbHello.supportsDisplayP3, "USB hello advertises displayP3")
 
+        // Android re-sends hello when refresh rate, max FPS or codec support
+        // changes; the Mac must treat that as a display configuration change.
+        func androidHello(refresh: Int, maxFps: Int, codecs: String, preferred: String) throws -> PhoneInfo {
+            try JSONDecoder().decode(PhoneInfo.self, from: Data("""
+            {"type":"hello","pixelsWide":3040,"pixelsHigh":1904,"scale":2.5,"device":"android","androidSdk":35,
+             "refreshRate":\(refresh),"maxFps":\(maxFps),"supportedCodecs":\(codecs),"preferredCodec":"\(preferred)"}
+            """.utf8))
+        }
+        let hevcH264 = "[\"hevc\",\"h264\"]"
+        let android120 = try androidHello(refresh: 120, maxFps: 120, codecs: hevcH264, preferred: "hevc")
+        let android60 = try androidHello(refresh: 60, maxFps: 60, codecs: hevcH264, preferred: "hevc")
+        let android144 = try androidHello(refresh: 144, maxFps: 144, codecs: hevcH264, preferred: "hevc")
+        let androidUpperCase = try androidHello(refresh: 120, maxFps: 120, codecs: "[\"HEVC\",\"H264\"]", preferred: "HEVC")
+        let androidMaxFps60 = try androidHello(refresh: 120, maxFps: 60, codecs: hevcH264, preferred: "hevc")
+        let androidH264Only = try androidHello(refresh: 120, maxFps: 120, codecs: "[\"h264\"]", preferred: "h264")
+        let androidPreferH264 = try androidHello(refresh: 120, maxFps: 120, codecs: hevcH264, preferred: "h264")
+        precondition(android120.sameDisplayConfiguration(as: android120),
+                     "identical Android hello is the same configuration")
+        precondition(android120.sameDisplayConfiguration(as: androidUpperCase),
+                     "codec name case does not change the configuration")
+        precondition(android120.sameDisplayConfiguration(as: android144),
+                     "refresh values in the same fps bucket are the same configuration")
+        precondition(!android120.sameDisplayConfiguration(as: android60),
+                     "120 -> 60 Hz must be a configuration change")
+        precondition(!android60.sameDisplayConfiguration(as: android120),
+                     "60 -> 120 Hz must be a configuration change")
+        precondition(!android120.sameDisplayConfiguration(as: androidMaxFps60),
+                     "max FPS change alone must be a configuration change")
+        precondition(!android120.sameDisplayConfiguration(as: androidH264Only),
+                     "losing HEVC must be a configuration change")
+        precondition(!android120.sameDisplayConfiguration(as: androidPreferH264),
+                     "changing the preferred codec must be a configuration change")
+
         print("DeviceCapabilitiesSelfTest PASS")
     }
 }
