@@ -6,9 +6,30 @@ enum BenchmarkControlPolicy {
         return TimeInterval(parts.seconds) + TimeInterval(parts.attoseconds) / 1_000_000_000_000_000_000
     }
 
+    /// Upper bound for receiver-reported counters (drops, queue depth) that the Mac
+    /// converts to `Int`. Far above any real value, far below `Int.max`.
+    static let maxReceiverCounter = 1_000_000_000.0
+
+    /// Receiver stats are peer-controlled: JSON decodes `1e300` as a finite `Double`,
+    /// and `Int(Double)` traps when the value does not fit. Drop non-finite values and
+    /// clamp the rest to `0...maxReceiverCounter` before they reach an `Int` conversion.
+    static func sanitizedCounter(_ value: Double?) -> Double? {
+        guard let value, value.isFinite else { return nil }
+        return min(max(value, 0), maxReceiverCounter)
+    }
+
+    /// Safe `Int` conversion for a peer-reported counter; missing or invalid reads as 0.
+    static func counter(_ value: Double?) -> Int {
+        Int(sanitizedCounter(value) ?? 0)
+    }
+
     static func receiverStats(from data: Data) throws -> ReceiverStats? {
-        let stats = try JSONDecoder().decode(ReceiverStats.self, from: data)
-        return stats.type == "stats" ? stats : nil
+        var stats = try JSONDecoder().decode(ReceiverStats.self, from: data)
+        guard stats.type == "stats" else { return nil }
+        stats.androidQueueDepth = sanitizedCounter(stats.androidQueueDepth)
+        stats.androidDroppedFrames = sanitizedCounter(stats.androidDroppedFrames)
+        stats.androidCongestionDrops = sanitizedCounter(stats.androidCongestionDrops)
+        return stats
     }
 
     static func pongData(pingTimestamp: Double, macReceivedTimestamp: Double,
