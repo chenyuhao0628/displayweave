@@ -126,9 +126,21 @@ struct PhoneInfo: Decodable {
     func sameDisplayConfiguration(as other: PhoneInfo) -> Bool {
         pixelsWide == other.pixelsWide && pixelsHigh == other.pixelsHigh
             && panel == other.panel
-            && (!usesAppleVideoCapabilities || (scale == other.scale
+            && supportsDisplayP3 == other.supportsDisplayP3
+            && usesAppleVideoCapabilities == other.usesAppleVideoCapabilities
+            && (usesAppleVideoCapabilities ? (scale == other.scale
                 && supportedCodecs == other.supportedCodecs && videoCaps == other.videoCaps && displayMaxFrameRate == other.displayMaxFrameRate
-                && maxEncodeWide == other.maxEncodeWide && maxEncodeHigh == other.maxEncodeHigh))
+                && maxEncodeWide == other.maxEncodeWide && maxEncodeHigh == other.maxEncodeHigh)
+                // Android re-sends hello when its negotiated max FPS, codec
+                // support, or color gamut changes (DisplaySpec.sameDisplayConfiguration).
+                // Compare only the normalized values Mac actually uses to build
+                // the virtual display and encoder: `negotiatedMaxFps` already
+                // falls back to `negotiatedRefreshRate` when `maxFps` is absent,
+                // while ignoring dynamic `refreshRate` changes that do not alter
+                // `negotiatedMaxFps` avoids rebuilding the display for nothing.
+                : (negotiatedMaxFps == other.negotiatedMaxFps
+                    && Set(negotiatedSupportedCodecs) == Set(other.negotiatedSupportedCodecs)
+                    && negotiatedPreferredCodec == other.negotiatedPreferredCodec))
     }
 
     var kind: String { device ?? "设备" }
