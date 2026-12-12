@@ -48,15 +48,21 @@ final class InputInjector {
         return trusted
     }
 
+    /// Maps normalized [0,1] video coordinates to a global point inside `bounds`.
+    /// CGRect is half-open, so normalized 1 must land on the last pixel
+    /// (`width - 1`), not on `maxX`, which belongs to the neighbouring display.
+    /// Same convention as `DesktopInputInjector`.
+    static func point(in bounds: CGRect, x: Double, y: Double) -> CGPoint {
+        CGPoint(x: bounds.minX + x * max(0, bounds.width - 1),
+                y: bounds.minY + y * max(0, bounds.height - 1))
+    }
+
     /// x/y are normalized [0,1] in video space (origin top-left).
     func handleTouch(phase: String, x: Double, y: Double) {
         guard canPost, !penDown, let x = InputValidationPolicy.coordinate(x),
               let y = InputValidationPolicy.coordinate(y) else { return }
         let bounds = boundsProvider()   // global CG coords, y-down
-        let point = CGPoint(
-            x: bounds.origin.x + x * bounds.width,
-            y: bounds.origin.y + y * bounds.height
-        )
+        let point = Self.point(in: bounds, x: x, y: y)
 
         lastPoint = point
         let type: CGEventType
@@ -124,7 +130,7 @@ final class InputInjector {
         }
         tabletRoll = (sample.roll * 180 / .pi + 360).truncatingRemainder(dividingBy: 360)
         let bounds = boundsProvider()
-        let point = CGPoint(x: bounds.minX + sample.x * bounds.width, y: bounds.minY + sample.y * bounds.height)
+        let point = Self.point(in: bounds, x: sample.x, y: sample.y)
         switch sample.phase {
         case .down:
             cancelFingerPress()
@@ -152,7 +158,7 @@ final class InputInjector {
     func handleProximity(entering: Bool, x: Double, y: Double) {
         guard canPost, x.isFinite, y.isFinite, (0...1).contains(x), (0...1).contains(y) else { return }
         let bounds = boundsProvider()
-        let point = CGPoint(x: bounds.minX + x * bounds.width, y: bounds.minY + y * bounds.height)
+        let point = Self.point(in: bounds, x: x, y: y)
         if !entering, penDown {
             postTablet(.leftMouseUp, at: point, pressure: 0, tilt: (0, 0), cancelled: true)
             penDown = false
