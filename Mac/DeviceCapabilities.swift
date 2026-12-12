@@ -126,17 +126,20 @@ struct PhoneInfo: Decodable {
     func sameDisplayConfiguration(as other: PhoneInfo) -> Bool {
         pixelsWide == other.pixelsWide && pixelsHigh == other.pixelsHigh
             && panel == other.panel
+            && supportsDisplayP3 == other.supportsDisplayP3
+            && usesAppleVideoCapabilities == other.usesAppleVideoCapabilities
             && (usesAppleVideoCapabilities ? (scale == other.scale
                 && supportedCodecs == other.supportedCodecs && videoCaps == other.videoCaps && displayMaxFrameRate == other.displayMaxFrameRate
                 && maxEncodeWide == other.maxEncodeWide && maxEncodeHigh == other.maxEncodeHigh)
-                // Android re-sends hello when its refresh rate, max FPS or codec
-                // support changes (DisplaySpec.sameDisplayConfiguration), so these
-                // must count as a configuration change here too. Compare the
-                // negotiated (bucketed/normalised) values so jitter that doesn't
-                // change what we would encode doesn't trigger a rebuild.
-                : (negotiatedRefreshRate == other.negotiatedRefreshRate
-                    && negotiatedMaxFps == other.negotiatedMaxFps
-                    && negotiatedSupportedCodecs == other.negotiatedSupportedCodecs
+                // Android re-sends hello when its negotiated max FPS, codec
+                // support, or color gamut changes (DisplaySpec.sameDisplayConfiguration).
+                // Compare only the normalized values Mac actually uses to build
+                // the virtual display and encoder: `negotiatedMaxFps` already
+                // falls back to `negotiatedRefreshRate` when `maxFps` is absent,
+                // while ignoring dynamic `refreshRate` changes that do not alter
+                // `negotiatedMaxFps` avoids rebuilding the display for nothing.
+                : (negotiatedMaxFps == other.negotiatedMaxFps
+                    && Set(negotiatedSupportedCodecs) == Set(other.negotiatedSupportedCodecs)
                     && negotiatedPreferredCodec == other.negotiatedPreferredCodec))
     }
 
