@@ -3629,10 +3629,9 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
                 encodedFps: Double(lastEncodedFps), sentFps: Double(lastSentFps),
                 rttMs: receiver.rttMs, frameAgeP95Ms: receiver.frameAgeP95Ms,
                 macDrops: lastMacDropsSnapshot,
-                androidDrops: max(Int(receiver.androidDroppedFrames ?? 0), 0),
-                androidCongestionDrops: max(
-                    Int(receiver.androidCongestionDrops ?? 0), 0),
-                androidQueueDepth: max(Int(receiver.androidQueueDepth ?? 0), 0),
+                androidDrops: BenchmarkControlPolicy.counter(receiver.androidDroppedFrames),
+                androidCongestionDrops: BenchmarkControlPolicy.counter(receiver.androidCongestionDrops),
+                androidQueueDepth: BenchmarkControlPolicy.counter(receiver.androidQueueDepth),
                 transport: bitrateTransport),
             mode: settings.bitrateMode)
         guard let decision else { return }

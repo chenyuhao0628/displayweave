@@ -29,6 +29,26 @@ struct BenchmarkIntegrationPolicySelfTest {
         let decoded = try BenchmarkControlPolicy.receiverStats(from: statsData)
         expect(decoded?.receivedFps == 117.5, "stats controls decode as ReceiverStats")
         expect(decoded?.actualBitrateMbps == 42.25, "receiver wire bitrate remains distinct")
+        // Peer-controlled counters must never reach a trapping Int(Double) conversion.
+        for hostile in ["1e300", "-1e300", "9.223372036854776e18", "1e19"] {
+            let hostileData = Data("{\"type\":\"stats\",\"androidDroppedFrames\":\(hostile),\"androidCongestionDrops\":\(hostile),\"androidQueueDepth\":\(hostile)}".utf8)
+            let hostileStats = try BenchmarkControlPolicy.receiverStats(from: hostileData)
+            let expected = hostile.hasPrefix("-") ? 0 : Int(BenchmarkControlPolicy.maxReceiverCounter)
+            expect(BenchmarkControlPolicy.counter(hostileStats?.androidDroppedFrames) == expected,
+                   "out-of-range dropped frames are clamped (\(hostile))")
+            expect(BenchmarkControlPolicy.counter(hostileStats?.androidCongestionDrops) == expected,
+                   "out-of-range congestion drops are clamped (\(hostile))")
+            expect(BenchmarkControlPolicy.counter(hostileStats?.androidQueueDepth) == expected,
+                   "out-of-range queue depth is clamped (\(hostile))")
+        }
+        expect(BenchmarkControlPolicy.counter(.nan) == 0, "NaN counter reads as zero")
+        expect(BenchmarkControlPolicy.counter(.infinity) == 0, "infinite counter reads as zero")
+        expect(BenchmarkControlPolicy.counter(-.infinity) == 0, "negative infinite counter reads as zero")
+        expect(BenchmarkControlPolicy.counter(nil) == 0, "missing counter reads as zero")
+        expect(BenchmarkControlPolicy.counter(-3) == 0, "negative counter reads as zero")
+        expect(BenchmarkControlPolicy.counter(7.9) == 7, "normal counter keeps its truncated value")
+        expect(BenchmarkControlPolicy.sanitizedCounter(.nan) == nil, "decode boundary drops non-finite counters")
+        expect(decoded?.androidQueueDepth == 2, "normal queue depth survives the decode boundary")
         let nonStats = try BenchmarkControlPolicy.receiverStats(
             from: Data(#"{"type":"hello"}"#.utf8))
         expect(nonStats == nil,
