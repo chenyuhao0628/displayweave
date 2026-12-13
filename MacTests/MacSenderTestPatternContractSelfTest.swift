@@ -54,6 +54,19 @@ enum MacSenderTestPatternContractSelfTest {
         expect(stop.contains("cancelPendingReconnect()"),
                "stop cancels and invalidates delayed reconnect work")
 
+        let start = section(source, from: "func start() async throws", to: "private func setupMirror")
+        expect(start.contains("rebuildIfHelloDrifted("),
+               "startup applies a hello that arrived while the first capture was built")
+        expect(start.contains("scheduleCaptureRecovery()"),
+               "a failed startup rebuild schedules capture recovery")
+        expect(source.contains("HelloReconfigurationPolicy.shouldSchedule("),
+               "follow-up hello reconfiguration uses the mirror-safe policy")
+        let fallback = section(source, from: "session.onFallbackToTCP", to: "session.onBytesSent")
+        expect(fallback.contains("udpHadCarriedVideo"),
+               "UDP fallback distinguishes a carrier that already sent video")
+        expect(fallback.contains("awaitingKeyframeAfterMediaDrop = true"),
+               "UDP-to-TCP fallback holds predictive frames until the next IDR")
+
         print("MacSenderTestPatternContractSelfTest PASS")
     }
 

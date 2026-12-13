@@ -221,8 +221,56 @@ public final class ReceiverConnectionSelfTest {
             require(delivered[0] == 2, "retired queued frames cannot reach decoder");
             require(slot.configure(1, rekey, "127.0.0.1", listener, () -> true) == null,
                     "closed session cannot restart with reused key material and nonce counters");
+            testReplacementClearsInheritedBacklog(listener);
         } catch (java.io.IOException error) {
             throw new AssertionError(error);
+        } finally {
+            slot.markStoppedAndClose();
+        }
+    }
+
+    private static void testReplacementClearsInheritedBacklog(
+            UdpMediaReceiverSession.Listener listener) throws java.io.IOException {
+        OpenDisplayServer.UdpMediaLifecycleSlot slot = new OpenDisplayServer.UdpMediaLifecycleSlot();
+        slot.markStarted();
+        byte[] secret = new byte[32];
+        secret[1] = 7;
+        String prefix = "{\"type\":\"udpMediaConfig\",\"version\":1,\"sessionEpoch\":77,\"udpPort\":9,\"rootSecret\":\"";
+        UdpMediaProtocol.ConfigMessage first = UdpMediaProtocol.ConfigMessage.parseJson(
+                prefix + Base64.getEncoder().encodeToString(secret) + "\"}");
+        secret[1] = 8;
+        UdpMediaProtocol.ConfigMessage rekey = UdpMediaProtocol.ConfigMessage.parseJson(
+                prefix + Base64.getEncoder().encodeToString(secret) + "\"}");
+        try {
+            require(slot.configure(1, first, "127.0.0.1", listener, () -> true) != null,
+                    "backlog fixture opens a session");
+            List<Runnable> queued = new ArrayList<>();
+            long t0 = 2_000_000_000L;
+            OpenDisplayServer.UdpMediaLifecycleSlot.FrameDispatch dispatched =
+                    OpenDisplayServer.UdpMediaLifecycleSlot.FrameDispatch.DISPATCHED;
+            require(slot.dispatchFrame(queued::add, 1, first, true, t0, () -> {}) == dispatched,
+                    "backlog fixture admits the first frame");
+            require(slot.dispatchFrame(queued::add, 1, first, false, t0, () -> {}) == dispatched,
+                    "backlog fixture fills the hand-off queue");
+            require(slot.dispatchFrame(queued::add, 1, first, false, t0, () -> {})
+                            == OpenDisplayServer.UdpMediaLifecycleSlot.FrameDispatch.DROPPED_NEEDS_KEYFRAME,
+                    "backlog fixture saturates");
+            UdpMediaReceiverSession replacement =
+                    slot.configure(1, rekey, "127.0.0.1", listener, () -> true);
+            require(replacement != null && replacement.isActive(),
+                    "rekey adopts a fresh UDP session");
+            long sustained = t0 + UdpMediaBacklogPolicy.SUSTAINED_NS;
+            require(slot.dispatchFrame(queued::add, 1, rekey, true, sustained, () -> {}) == dispatched,
+                    "a replacement session must not retire on the previous backlog");
+            for (Runnable work : queued) work.run();
+            queued.clear();
+            require(slot.dispatchFrame(queued::add, 1, rekey, true, sustained + 1, () -> {}) == dispatched,
+                    "old hand-offs must not free a slot on the replacement");
+            require(slot.dispatchFrame(queued::add, 1, rekey, false, sustained + 2, () -> {}) == dispatched,
+                    "replacement queue still has one free slot after one new frame");
+            require(slot.dispatchFrame(queued::add, 1, rekey, false, sustained + 3, () -> {})
+                            == OpenDisplayServer.UdpMediaLifecycleSlot.FrameDispatch.DROPPED_NEEDS_KEYFRAME,
+                    "replacement queue still drops at the same limit");
         } finally {
             slot.markStoppedAndClose();
         }

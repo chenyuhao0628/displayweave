@@ -52,6 +52,8 @@ public final class ProtocolSelfTest {
         testUdpSharedGoldenVectors();
         testUdpMediaFecReassemblyAndJitterBuffer();
         testUdpMediaMultiBlockParityBeforeDataAndRollover();
+        testUdpReassemblerKeepsInWindowPredecessor();
+        testUdpSingleBlockParityCompletesFrame();
         testUdpMediaJitterGapDropsPFramesAndArrivalEstimator();
         testUdpMediaReceiverSessionLoopback();
         testUdpCursorAndAudioCodecsAndSessionLoopback();
@@ -1265,6 +1267,129 @@ public final class ProtocolSelfTest {
         assertTrue(fb2 != null);
         // dSend = 30_000 - 20_000 = 10_000us, dArr = 32_000 - 22_000 = 10_000us -> rawGrad = 0 -> EWMA = round(0.7 * 600) = 420.
         assertEquals(420, fb2.arrivalGradientUs);
+
+        // A packet from the closed window must not rewind the next loss interval.
+        UdpMediaProtocol.ArrivalEstimator loss = new UdpMediaProtocol.ArrivalEstimator();
+        for (long seq = 1; seq <= 100; seq++) {
+            if (seq == 50) continue;
+            loss.recordPacket(seq, seq * 20_000L, seq * 20_000_000L);
+        }
+        UdpMediaProtocol.FeedbackPayload closed = loss.pollFeedbackIfDue(3_000_000_000L, 0, 60);
+        assertTrue(closed != null);
+        assertEquals(100L, closed.highestSeq);
+        assertEquals(99L, closed.receivedCount);
+        assertEquals(1L, closed.lostCount);
+        loss.recordPacket(50L, 50L * 20_000L, 3_100_000_000L);
+        loss.recordPacket(101L, 101L * 20_000L, 3_200_000_000L);
+        UdpMediaProtocol.FeedbackPayload reopened = loss.pollFeedbackIfDue(3_300_000_000L, 0, 60);
+        assertTrue(reopened != null);
+        assertEquals(101L, reopened.highestSeq);
+        assertEquals(0L, reopened.lostCount);
+    }
+
+    private static void testUdpReassemblerKeepsInWindowPredecessor() throws Exception {
+        byte[] secret = UdpMediaProtocol.KeyMaterial.generateRootSecret();
+        UdpMediaProtocol.KeyMaterial km = UdpMediaProtocol.KeyMaterial.derive(secret, 21L);
+        UdpMediaProtocol.CryptoSession sender = new UdpMediaProtocol.CryptoSession(km);
+        UdpMediaProtocol.CryptoSession receiver = new UdpMediaProtocol.CryptoSession(km);
+        UdpMediaProtocol.Reassembler reassembler = new UdpMediaProtocol.Reassembler();
+
+        byte[] older = annexBFixture(900, 0x41);
+        byte[] newer = annexBFixture(900, 0x41);
+        List<byte[]> olderShards = UdpMediaProtocol.makeDataFragments(older, 1_000L, 1L, 500);
+        List<byte[]> newerShards = UdpMediaProtocol.makeDataFragments(newer, 1_008L, 1L, 1200);
+        assertEquals(2, olderShards.size());
+        assertEquals(1, newerShards.size());
+
+        long t0 = 8_000_000_000L;
+        assertEquals(null, reassembler.ingest(openVideo(
+                sender, receiver, 0, 1L, 0, olderShards.size(), olderShards.get(0)), t0));
+        UdpMediaProtocol.FrameEnvelope completedNewer = reassembler.ingest(openVideo(
+                sender, receiver, UdpMediaProtocol.FLAG_END_OF_FRAME,
+                2L, 0, newerShards.size(), newerShards.get(0)), t0 + 1_000L);
+        assertTrue(completedNewer != null);
+        assertEquals(2L, completedNewer.frameId);
+
+        UdpMediaProtocol.FrameEnvelope completedOlder = reassembler.ingest(openVideo(
+                sender, receiver, UdpMediaProtocol.FLAG_END_OF_FRAME,
+                1L, 1, olderShards.size(), olderShards.get(1)), t0 + 2_000L);
+        assertTrue(completedOlder != null);
+        assertEquals(1L, completedOlder.frameId);
+        assertTrue(java.util.Arrays.equals(older, completedOlder.annexB));
+
+        assertEquals(null, reassembler.ingest(openVideo(
+                sender, receiver, UdpMediaProtocol.FLAG_END_OF_FRAME,
+                2L, 0, newerShards.size(), newerShards.get(0)), t0 + 3_000L));
+
+        byte[] far = annexBFixture(32, 0x65);
+        List<byte[]> farShards = UdpMediaProtocol.makeDataFragments(far, 2_000L, 1L, 1200);
+        UdpMediaProtocol.FrameEnvelope completedFar = reassembler.ingest(openVideo(
+                sender, receiver, UdpMediaProtocol.FLAG_KEYFRAME | UdpMediaProtocol.FLAG_END_OF_FRAME,
+                20L, 0, farShards.size(), farShards.get(0)), t0 + 4_000L);
+        assertTrue(completedFar != null);
+        assertEquals(null, reassembler.ingest(openVideo(
+                sender, receiver, UdpMediaProtocol.FLAG_END_OF_FRAME,
+                3L, 0, farShards.size(), farShards.get(0)), t0 + 5_000L));
+        UdpMediaProtocol.FrameEnvelope stillInWindow = reassembler.ingest(openVideo(
+                sender, receiver, UdpMediaProtocol.FLAG_END_OF_FRAME,
+                4L, 0, farShards.size(), farShards.get(0)), t0 + 6_000L);
+        assertTrue(stillInWindow != null);
+        assertEquals(4L, stillInWindow.frameId);
+    }
+
+    private static void testUdpSingleBlockParityCompletesFrame() throws Exception {
+        byte[] secret = UdpMediaProtocol.KeyMaterial.generateRootSecret();
+        UdpMediaProtocol.KeyMaterial km = UdpMediaProtocol.KeyMaterial.derive(secret, 22L);
+        UdpMediaProtocol.CryptoSession sender = new UdpMediaProtocol.CryptoSession(km);
+        UdpMediaProtocol.CryptoSession receiver = new UdpMediaProtocol.CryptoSession(km);
+        UdpMediaProtocol.Reassembler reassembler = new UdpMediaProtocol.Reassembler();
+
+        byte[] annexB = annexBFixture(180, 0x65);
+        List<byte[]> shards = UdpMediaProtocol.makeDataFragments(annexB, 4_400L, 9L, 1200);
+        assertEquals(1, shards.size());
+        byte[] parity = new byte[shards.get(0).length];
+        UdpMediaProtocol.GF256.addScaled(
+                parity, shards.get(0), UdpMediaProtocol.GF256.coefficient(0, 0));
+        UdpMediaProtocol.ParityDescriptor desc =
+                new UdpMediaProtocol.ParityDescriptor(0, 1, 0, 1, shards.get(0).length);
+        byte[] dgParity = sender.seal(
+                UdpMediaProtocol.DIR_SENDER_TO_RECEIVER,
+                UdpMediaProtocol.PACKET_VIDEO_PARITY,
+                UdpMediaProtocol.FLAG_KEYFRAME,
+                80_000L, 7L, desc.encodedFragIndex(), desc.encodedFragCount(), parity);
+        UdpMediaProtocol.FrameEnvelope recovered = reassembler.ingest(
+                receiver.open(dgParity, dgParity.length, UdpMediaProtocol.DIR_SENDER_TO_RECEIVER),
+                9_000_000_000L);
+        assertTrue(recovered != null);
+        assertTrue(recovered.recoveredByFec);
+        assertEquals(7L, recovered.frameId);
+        assertEquals(4_400L, recovered.captureTimestampMs);
+        assertEquals(9L, recovered.configVersion);
+        assertTrue(java.util.Arrays.equals(annexB, recovered.annexB));
+    }
+
+    private static byte[] annexBFixture(int length, int nalType) {
+        byte[] annexB = new byte[length];
+        annexB[0] = 0;
+        annexB[1] = 0;
+        annexB[2] = 0;
+        annexB[3] = 1;
+        annexB[4] = (byte) nalType;
+        for (int i = 5; i < annexB.length; i++) {
+            annexB[i] = (byte) ((i * 17 + nalType) & 0xFF);
+        }
+        return annexB;
+    }
+
+    private static UdpMediaProtocol.AuthenticatedPacket openVideo(
+            UdpMediaProtocol.CryptoSession sender,
+            UdpMediaProtocol.CryptoSession receiver,
+            int flags, long frameId, int fragIndex, int fragCount, byte[] shard) throws Exception {
+        byte[] datagram = sender.seal(
+                UdpMediaProtocol.DIR_SENDER_TO_RECEIVER,
+                UdpMediaProtocol.PACKET_VIDEO_DATA,
+                flags, 50_000L, frameId, fragIndex, fragCount, shard);
+        return receiver.open(datagram, datagram.length, UdpMediaProtocol.DIR_SENDER_TO_RECEIVER);
     }
 
     private static void testUdpCursorAndAudioCodecsAndSessionLoopback() throws Exception {

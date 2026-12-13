@@ -260,6 +260,9 @@ public final class OpenDisplayServer implements NsdAdvertiser.Listener {
         executeTransportEvent(() -> {
             synchronized (this) {
                 surface = nextSurface;
+                // Codec errors already queued from the destroyed surface must
+                // not be treated as an HEVC failure of the replacement decoder.
+                surfaceDecoderEpoch++;
             }
             streamingGeneration = 0;
             resetQueuedFrames();
@@ -1352,19 +1355,24 @@ public final class OpenDisplayServer implements NsdAdvertiser.Listener {
         }, activeDecoder::release);
     }
 
+    private int surfaceDecoderEpoch;
+
     private final class GenerationDecoderListener implements H264SurfaceDecoder.Listener {
         private final long generation;
         private final long sessionEpoch;
         private final long configVersion;
+        private final int surfaceEpoch;
 
         GenerationDecoderListener(long generation, long sessionEpoch, long configVersion) {
             this.generation = generation;
             this.sessionEpoch = sessionEpoch;
             this.configVersion = configVersion;
+            this.surfaceEpoch = surfaceDecoderEpoch;
         }
 
         private boolean isCurrentIdentity() {
-            return connectionCoordinator.isCurrent(generation)
+            return surfaceEpoch == surfaceDecoderEpoch
+                    && connectionCoordinator.isCurrent(generation)
                     && protocolSession.matchesIdentity(sessionEpoch, configVersion);
         }
 
@@ -1962,6 +1970,7 @@ public final class OpenDisplayServer implements NsdAdvertiser.Listener {
         private long frameSequenceOffset;
         private Long lastCursorSequence;
         private int pendingFrameDeliveries;
+        private int deliveryEpoch;
         private static final int MAX_PENDING_FRAME_DELIVERIES = 2;
         private final UdpMediaBacklogPolicy frameBacklog =
                 new UdpMediaBacklogPolicy(MAX_PENDING_FRAME_DELIVERIES);
@@ -2010,6 +2019,7 @@ public final class OpenDisplayServer implements NsdAdvertiser.Listener {
                                     UdpMediaProtocol.ConfigMessage config, boolean isKeyframe,
                                     long nowNs, Runnable work) {
             UdpMediaReceiverSession owner;
+            final int epoch;
             synchronized (this) {
                 if (!matchesConfiguration(generation, config)) return FrameDispatch.CLOSED;
                 owner = session;
@@ -2026,21 +2036,34 @@ public final class OpenDisplayServer implements NsdAdvertiser.Listener {
                         awaitingKeyframeAfterDrop = false;
                 }
                 pendingFrameDeliveries++;
+                epoch = deliveryEpoch;
             }
             try {
                 executor.execute(() -> {
                     try {
                         if (matchesConfiguration(generation, config)) work.run();
                     } finally {
-                        synchronized (this) { pendingFrameDeliveries--; }
+                        synchronized (UdpMediaLifecycleSlot.this) {
+                            if (deliveryEpoch == epoch) pendingFrameDeliveries--;
+                        }
                     }
                 });
                 return FrameDispatch.DISPATCHED;
             } catch (java.util.concurrent.RejectedExecutionException rejected) {
-                synchronized (this) { pendingFrameDeliveries--; }
+                synchronized (this) {
+                    if (deliveryEpoch == epoch) pendingFrameDeliveries--;
+                }
                 owner.close();
                 return FrameDispatch.CLOSED;
             }
+        }
+
+        /** Drops in-flight hand-offs so a replacement session does not inherit them. */
+        private void resetDeliveryAccounting() {
+            pendingFrameDeliveries = 0;
+            deliveryEpoch++;
+            frameBacklog.reset();
+            awaitingKeyframeAfterDrop = false;
         }
 
         void markStoppedAndClose() {
@@ -2054,6 +2077,7 @@ public final class OpenDisplayServer implements NsdAdvertiser.Listener {
                 audioPlayer = null;
                 frameSequenceOffset = 0;
                 lastCursorSequence = null;
+                resetDeliveryAccounting();
             }
             closeQuietly(activeSession, activeAudio);
         }
@@ -2076,7 +2100,7 @@ public final class OpenDisplayServer implements NsdAdvertiser.Listener {
                     session = candidateSession;
                     audioPlayer = candidateAudio;
                     lastCursorSequence = null;
-                    awaitingKeyframeAfterDrop = false;
+                    resetDeliveryAccounting();
                 }
             }
             closeQuietly(displacedSession, displacedAudio);
@@ -2096,6 +2120,7 @@ public final class OpenDisplayServer implements NsdAdvertiser.Listener {
                 audioPlayer = null;
                 frameSequenceOffset = 0;
                 lastCursorSequence = null;
+                resetDeliveryAccounting();
             }
             closeQuietly(activeSession, activeAudio);
         }
@@ -2111,6 +2136,7 @@ public final class OpenDisplayServer implements NsdAdvertiser.Listener {
                     audioPlayer = null;
                     frameSequenceOffset = 0;
                     lastCursorSequence = null;
+                    resetDeliveryAccounting();
                 }
             }
             closeQuietly(activeSession, activeAudio);

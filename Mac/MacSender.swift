@@ -372,23 +372,34 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
         case .mirror:
             let info = try await waitForHello()
             try await setupMirror(info)
-            if let latest = queue.sync(execute: { lastHello }), !latest.sameDisplayConfiguration(as: info) {
-                _ = await reconfigure(latest)
-            }
+            await rebuildIfHelloDrifted(from: info)
             if !info.isMacReceiver { try await waitForAccessibilityIfNeeded(statusText: "正在镜像，请授权“辅助功能”以启用触摸输入") }
 
         case .extend:
             await status("正在等待设备连接…")
             let info = try await waitForHello()
             try await setupExtend(info)
-            if let latest = queue.sync(execute: { lastHello }), !latest.sameDisplayConfiguration(as: info) {
-                _ = await reconfigure(latest)
-            }
+            await rebuildIfHelloDrifted(from: info)
 
             // Touch back-channel (Milestone 3). Needs Accessibility trust;
             // streaming works without it, so don't interrupt with a prompt —
             // the permission panel's Grant button asks when the user is ready.
             if !info.isMacReceiver { try await waitForAccessibilityIfNeeded(statusText: "正在扩展，请授权“辅助功能”以启用触摸输入") }
+        }
+    }
+
+    /// A hello that arrives while the first capture is being built is not
+    /// visible to the debounced path (`stream` is still nil). If that rebuild
+    /// fails after tearing the new capture down, recover instead of leaving
+    /// the session connected with no picture.
+    private func rebuildIfHelloDrifted(from info: PhoneInfo) async {
+        guard let latest = queue.sync(execute: { lastHello }),
+              !latest.sameDisplayConfiguration(as: info) else { return }
+        guard await reconfigure(latest) == nil else { return }
+        queue.async { [weak self] in
+            guard let self, !self.stopped, !self.pipelineFailureReported,
+                  self.stream == nil else { return }
+            self.scheduleCaptureRecovery()
         }
     }
 
@@ -2201,10 +2212,13 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
                 if let continuation = helloContinuation {
                     helloContinuation = nil
                     continuation.resume(returning: info)
-                } else if (mode == .extend || info.usesAppleVideoCapabilities), stream != nil, let previous,
-                          !previous.sameDisplayConfiguration(as: info) {
-                    // Phone rotated — rebuild after a short debounce so a
-                    // flurry of orientation flips settles into one rebuild.
+                } else if let previous, HelloReconfigurationPolicy.shouldSchedule(
+                    mode: mode == .extend ? .extend : .mirror,
+                    streamActive: stream != nil,
+                    previous: previous,
+                    next: info) {
+                    // Debounce a burst of hellos into one rebuild. Android mirror
+                    // rebuilds only when the raster limits stay put.
                     scheduleReconfiguration(delay: .milliseconds(300))
                 }
             }
@@ -3868,9 +3882,17 @@ final class MacSender: NSObject, SCStreamOutput, SCStreamDelegate, DisplayUnitPa
                       let session, self.udpMediaSession === session else { return }
                 Log.info("UDP-MEDIA-FALLBACK sessionEpoch=\(sessionEpoch) reason=\(reason); resuming TCP media framing")
                 self.recordDiagnostic(media: .tcp, issue: .udpFallback)
+                let udpHadCarriedVideo = self.udpVideoCarrier != nil
                 self.udpMediaSession?.stop()
                 self.udpMediaSession = nil
+                self.udpVideoCarrier = nil
                 self.activeUDPMediaSessionEpoch = 0
+                if udpHadCarriedVideo {
+                    // In-flight P-frames still reference the UDP GOP. The
+                    // session pointer is already nil, so the submit path's
+                    // `.unavailable` arm never sees them.
+                    self.awaitingKeyframeAfterMediaDrop = true
+                }
                 self.refreshUDPFastPlaneSinksOnQueue()
                 self.adaptiveBitrateController?.syncCurrentBitrate(self.streamBitrate)
                 self.requestKeyframe(.streamReconfigure)
