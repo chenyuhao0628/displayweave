@@ -157,9 +157,25 @@ for relative in \
 done
 
 verify_android_metadata "$android_feed" "$android_apk" "$version" "$build" "$PINNED_CERT"
-SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}"
-APKSIGNER="${APKSIGNER:-$SDK_ROOT/build-tools/36.1.0/apksigner}"
-AAPT="${AAPT:-$SDK_ROOT/build-tools/36.1.0/aapt}"
+script_root="$(cd "$(dirname "$0")/.." && pwd)"
+if [[ -z "${APKSIGNER:-}" || -z "${AAPT:-}" ]]; then
+  # shellcheck source-path=SCRIPTDIR
+  # shellcheck source=android-build-tools.sh
+  source "$script_root/tools/android-build-tools.sh"
+  tools_dir="$(resolve_android_build_tools_dir "$script_root" apksigner aapt)"
+  if [[ -z "${APKSIGNER:-}" ]]; then
+    APKSIGNER="$tools_dir/apksigner"
+  fi
+  if [[ -z "${AAPT:-}" ]]; then
+    AAPT="$tools_dir/aapt"
+  fi
+fi
+for tool_path in "$APKSIGNER" "$AAPT"; do
+  if [[ ! -x "$tool_path" ]]; then
+    printf 'Android build tool is not executable: %s\n' "$tool_path" >&2
+    exit 1
+  fi
+done
 certificate="$($APKSIGNER verify --print-certs "$android_apk" \
   | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1 \
   | tr '[:upper:]' '[:lower:]' | tr -d ':[:space:]')"

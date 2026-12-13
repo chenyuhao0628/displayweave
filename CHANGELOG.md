@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+Source changes after DisplayWeave v0.3.5 (2026-11-10). Not part of a published release download.
+
+- Add authenticated `udpMediaV1` for Wi-Fi and LAN (16-byte header, HKDF session keys, AES-128-GCM, 64-bit rollover counter, 1024-packet anti-replay), Cauchy/XOR frame FEC, debt pacing, NACK/RTX, jitter buffering, and delay-gradient bandwidth estimation, with TCP fallback. Integrate that plane in the Mac sender, iOS receiver, Mac receiver, and Android receiver. mTLS TCP stays authoritative for pairing, control, USB, and pinned direct links.
+- Add an authenticated UDP cursor plane, opt-in system audio (`udpAudioV1` / `tcpAudioV1`) with Opus (`audioOpusV1`) and clock-offset-invariant lip-sync, a hardware-gated native 5K HEVC envelope (`hevc5kV1`, up to 5120×2880@60, falling back to the 4096×2304 H.264 envelope), and end-to-end Display P3 signaling. Bitrate-only ABR updates adjust VideoToolbox rate control in place and do not emit a new `streamConfig`. iOS receiver stats publish every 1 second.
+- Add zero-ADB Android USB Open Accessory 2.0 (`AOA 2.0`) with mutual TLS and ADB-first arbitration. Forward Android stylus and consented desktop input, and iPadOS keyboard and pointer input, including full iPad windowing. Raise the default virtual-display physical size so macOS 26.1 accepts it, bypass proxies on LAN and Bonjour TCP, and surface network and certificate recovery guidance. Add a guided Mac DMG packaging path that can be notarized.
+- Bound media hand-off queues and session retirement. A momentary UDP backlog drops the frame and requests an IDR; only a backlog that does not drain within 0.5 seconds retires UDP, and predictive frames stay withheld until the next IDR. Count only a validated hello, accepted protocol progress, or a well-formed ping/pong toward sender recovery, and use monotonic reconnect deadlines. Tighten the Android frame queue and Apple frame-age drops. Guard static-frame capture skip, `displayTime` timestamps, and quality-aware VideoToolbox speed.
+- Export a private Mac connection-stage timeline (bounded events, a typed allowlist, and no automatic upload). Add controlled benchmark comparison reports that record `mediaPath` and keep cross-clock latency uncertainty explicit.
+- Rebuild an Android extend session, and Apple receivers, when a re-sent hello changes negotiated max FPS, supported codecs, or preferred codec. A refresh-rate change rebuilds only when negotiated max FPS changes. Hello-driven rebuilds apply to Apple receivers and Android extend sessions. Keep touch, pencil, and proximity points inside the target display (`width - 1` by `height - 1`). Clamp peer-reported stats counters to a finite 0...1e9 range before integer conversion.
+- Keep post-merge `main` CI runs from cancelling an in-progress result, give each release job only the GitHub token permissions it uses, pin third-party Actions to their verified tag commits, and resolve `apksigner` and `aapt` from `ANDROID_BUILD_TOOLS`, the Android project's `buildToolsVersion`, or the highest installed stable SDK build-tools.
+
 ## DisplayWeave v0.3.5 (2026-11-10)
 
 Stable release, build 24. See [English release notes](docs/releases/v0.3.5.md) / [简体中文发布说明](docs/releases/v0.3.5.zh-CN.md) for signed assets, automated verification and hardware limits.
