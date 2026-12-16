@@ -81,6 +81,10 @@ run_test UDPMediaAdmissionSelfTest \
 run_test DeviceCapabilitiesSelfTest \
   Mac/FrameSizePolicy.swift Mac/DeviceCapabilities.swift Mac/Receiver/ReceiverWireProtocol.swift \
   MacTests/DeviceCapabilitiesSelfTest.swift
+run_test HelloReconfigurationPolicySelfTest \
+  Mac/FrameSizePolicy.swift Mac/DeviceCapabilities.swift Mac/Receiver/ReceiverWireProtocol.swift \
+  Mac/HelloReconfigurationPolicy.swift \
+  MacTests/HelloReconfigurationPolicySelfTest.swift
 run_test KeyframePolicySelfTest \
   "${settings[@]}" Mac/KeyframePolicy.swift MacTests/KeyframePolicySelfTest.swift
 run_test EncoderSessionFactorySelfTest \

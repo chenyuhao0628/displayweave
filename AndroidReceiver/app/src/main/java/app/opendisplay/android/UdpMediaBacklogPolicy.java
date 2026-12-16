@@ -30,4 +30,9 @@ final class UdpMediaBacklogPolicy {
         }
         return nowNs - saturatedSinceNs >= SUSTAINED_NS ? Decision.RETIRE : Decision.DROP;
     }
+
+    void reset() {
+        saturated = false;
+        saturatedSinceNs = 0;
+    }
 }

@@ -12,6 +12,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -1092,6 +1093,9 @@ public final class UdpMediaProtocol {
         public static final long NACK_REORDER_DELAY_NS = 2_000_000L;
         public static final long NACK_COOLDOWN_NS = 8_000_000L;
         public static final long MAX_RTT_FOR_NACK_US = 80_000L;
+        /** Matches the Mac reassembler's acceptance of a frame up to 16 ids behind. */
+        static final int REORDER_WINDOW = 16;
+        static final int COMPLETED_FRAME_MEMORY = 64;
 
         private static final class FrameAssembly {
             final long frameId;
@@ -1119,6 +1123,7 @@ public final class UdpMediaProtocol {
         }
 
         private final Map<Long, FrameAssembly> frames = new LinkedHashMap<>();
+        private final LinkedHashSet<Long> completedFrameIds = new LinkedHashSet<>();
         private Long lastCompletedFrameId = null;
         private boolean needsKeyframeRequest = false;
 
@@ -1135,7 +1140,7 @@ public final class UdpMediaProtocol {
                 return null;
             }
             long frameId = header.frameId & 0xFFFF_FFFFL;
-            if (lastCompletedFrameId != null && !isNewerFrame(frameId, lastCompletedFrameId)) {
+            if (isRetiredFrame(frameId)) {
                 return null;
             }
             if (!frames.containsKey(frameId) && frames.size() >= MAX_CONCURRENT_FRAMES) {
@@ -1197,6 +1202,9 @@ public final class UdpMediaProtocol {
             }
 
             tryRecoverBlocksWithFec(assembly);
+            if (assembly.expectedDataCount == 0) {
+                adoptCompleteSingleBlockFromParity(assembly);
+            }
 
             if (assembly.expectedDataCount > 0) {
                 boolean allDataPresent = assembly.dataShards.size() >= assembly.expectedDataCount;
@@ -1212,14 +1220,7 @@ public final class UdpMediaProtocol {
                     frames.remove(frameId);
                     FrameEnvelope completed = buildFrameEnvelope(assembly);
                     if (completed != null) {
-                        lastCompletedFrameId = frameId;
-                        Iterator<Long> it = frames.keySet().iterator();
-                        while (it.hasNext()) {
-                            long otherId = it.next();
-                            if (!isNewerFrame(otherId, frameId)) {
-                                it.remove();
-                            }
-                        }
+                        rememberCompleted(frameId);
                         return completed;
                     }
                 }
@@ -1283,6 +1284,58 @@ public final class UdpMediaProtocol {
                 }
             }
             return result;
+        }
+
+        private boolean isRetiredFrame(long frameId) {
+            if (completedFrameIds.contains(frameId)) {
+                return true;
+            }
+            if (lastCompletedFrameId == null) {
+                return false;
+            }
+            // Signed 32-bit distance, same as UDPMediaHeader.frameIdDelta.
+            int delta = (int) (frameId - lastCompletedFrameId);
+            return delta < -REORDER_WINDOW;
+        }
+
+        private void rememberCompleted(long frameId) {
+            if (completedFrameIds.add(frameId) && completedFrameIds.size() > COMPLETED_FRAME_MEMORY) {
+                Iterator<Long> it = completedFrameIds.iterator();
+                if (it.hasNext()) {
+                    it.next();
+                    it.remove();
+                }
+            }
+            if (lastCompletedFrameId == null || isNewerFrame(frameId, lastCompletedFrameId)) {
+                lastCompletedFrameId = frameId;
+            }
+        }
+
+        /**
+         * A single short FEC block can be the whole frame. Multi-block frames
+         * must not take block 0's {@code blockDataCount} (always 64) as the
+         * total, so this runs only after parity has reconstructed every shard
+         * of block 0 and no data packet has announced a count yet.
+         */
+        private void adoptCompleteSingleBlockFromParity(FrameAssembly assembly) {
+            if (assembly.descriptorsByBlock.size() != 1) {
+                return;
+            }
+            Map.Entry<Integer, ParityDescriptor> only =
+                    assembly.descriptorsByBlock.entrySet().iterator().next();
+            if (only.getKey() != 0) {
+                return;
+            }
+            int count = only.getValue().blockDataCount;
+            if (count < 1 || count >= GF256.MAX_DATA_SHARDS_PER_BLOCK) {
+                return;
+            }
+            for (int idx = 0; idx < count; idx++) {
+                if (!assembly.dataShards.containsKey(idx)) {
+                    return;
+                }
+            }
+            assembly.expectedDataCount = count;
         }
 
         private void tryRecoverBlocksWithFec(FrameAssembly assembly) {
@@ -1538,15 +1591,22 @@ public final class UdpMediaProtocol {
         private long receivedInWindow = 0;
         private long latestSendTimeUs = 0;
         private long lastFeedbackMonoNs = 0;
+        private boolean windowInitialized = false;
 
         public void recordPacket(long extendedSequence, long sendTimeUs, long arrivalMonoNs) {
             long arrivalUs = arrivalMonoNs / 1_000L;
             if (!hasPacketsInWindow) {
                 hasPacketsInWindow = true;
-                firstSeqInWindow = extendedSequence;
-                highestSeq = extendedSequence;
-                latestSendTimeUs = sendTimeUs & 0xFFFF_FFFFL;
-            } else if (extendedSequence > highestSeq) {
+                if (!windowInitialized) {
+                    windowInitialized = true;
+                    firstSeqInWindow = extendedSequence;
+                    highestSeq = extendedSequence;
+                    latestSendTimeUs = sendTimeUs & 0xFFFF_FFFFL;
+                }
+                // Feedback already primed firstSeqInWindow to highestSeq + 1.
+                // A late packet from the previous window must not rewind it.
+            }
+            if (extendedSequence > highestSeq) {
                 highestSeq = extendedSequence;
                 latestSendTimeUs = sendTimeUs & 0xFFFF_FFFFL;
             }
