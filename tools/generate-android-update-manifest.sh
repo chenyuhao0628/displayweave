@@ -15,11 +15,18 @@ fi
 [[ "$RELEASE_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "Invalid release tag." >&2; exit 2; }
 PUBLISHED_AT="${DISPLAYWEAVE_PUBLISHED_AT:?DISPLAYWEAVE_PUBLISHED_AT is required}"
 PINNED_CERT="89805f045800ea18b56b84b32e8e31b1710a3c7bf3c85fda54d260d1fc6d589d"
-SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}"
-APKSIGNER="${APKSIGNER:-$SDK_ROOT/build-tools/36.1.0/apksigner}"
+if [[ -z "${APKSIGNER:-}" ]]; then
+  # shellcheck source-path=SCRIPTDIR
+  # shellcheck source=android-build-tools.sh
+  source "$ROOT_DIR/tools/android-build-tools.sh"
+  APKSIGNER="$(resolve_android_build_tools_dir "$ROOT_DIR" apksigner)/apksigner"
+fi
 
 test -f "$APK"
-test -x "$APKSIGNER"
+if [[ ! -x "$APKSIGNER" ]]; then
+  printf 'apksigner is not executable: %s\n' "$APKSIGNER" >&2
+  exit 1
+fi
 mkdir -p "$(dirname "$OUTPUT")"
 
 certificate="$($APKSIGNER verify --print-certs "$APK" \

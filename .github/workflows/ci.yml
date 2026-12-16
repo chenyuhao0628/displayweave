@@ -11,7 +11,9 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Superseded pull requests cancel. Pushes to main, including merge commits,
+  # run to completion so each main commit keeps its own result.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changes:
@@ -58,7 +60,7 @@ jobs:
           distribution: temurin
           java-version: 17
           cache: gradle
-      - uses: android-actions/setup-android@v4
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           packages: platform-tools
       - working-directory: AndroidReceiver
@@ -111,7 +113,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
-      - uses: pnpm/action-setup@v5
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
       - uses: actions/setup-node@v6
         with:
           node-version: 22
@@ -130,6 +132,8 @@ jobs:
           python tools/test-workspace-cleanup.py
           python tools/test-docs-check.py
           python tools/test-release-packaging.py
+          python tools/test-android-build-tools.py
+          python tools/test-release-workflows.py
           python tools/test-benchmark-report.py
       - run: python tools/export-brand-assets.py --check
       - run: pnpm build

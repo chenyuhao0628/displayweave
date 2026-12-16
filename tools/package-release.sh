@@ -14,7 +14,6 @@ if [[ ! "$VERSION_NAME" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]
   exit 2
 fi
 MAC_DMG_NAME="DisplayWeave-macOS.dmg"
-APKSIGNER="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}/build-tools/36.1.0/apksigner"
 KEYSTORE_PATH="${DISPLAYWEAVE_ANDROID_KEYSTORE:-$HOME/Library/Application Support/DisplayWeave/Signing/android-preview.jks}"
 KEY_ALIAS="${DISPLAYWEAVE_ANDROID_KEY_ALIAS:-displayweave-preview}"
 KEYCHAIN_SERVICE="app.displayweave.android-preview-signing"
@@ -136,6 +135,16 @@ if [[ ! -f "$ANDROID_APK" ]]; then
   exit 2
 fi
 
+if [[ -z "${APKSIGNER:-}" ]]; then
+  # shellcheck source-path=SCRIPTDIR
+  # shellcheck source=android-build-tools.sh
+  source "$ROOT_DIR/tools/android-build-tools.sh"
+  APKSIGNER="$(resolve_android_build_tools_dir "$ROOT_DIR" apksigner)/apksigner"
+fi
+if [[ ! -x "$APKSIGNER" ]]; then
+  printf 'apksigner is not executable: %s\n' "$APKSIGNER" >&2
+  exit 1
+fi
 "$APKSIGNER" verify --verbose --print-certs "$ANDROID_APK"
 cp "$ANDROID_APK" "$OUT_DIR/$ANDROID_ARCHIVE_NAME"
 
